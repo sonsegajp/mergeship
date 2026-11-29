@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <unordered_map>
 
@@ -25,6 +26,8 @@
 inline void* MsDl_CutBeforeTexture(const char* path, const char* texture, size_t* cutIndex = nullptr) {
     using Instructions = decltype(Fast::DisplayList::Instructions);
     static std::unordered_map<std::string, Instructions> sCuts;
+    // A mod's XML list keeps its paths as pointers to its own strings (G_*_OTR_FILEPATH): the copy keeps it alive.
+    static std::unordered_map<std::string, std::shared_ptr<Fast::DisplayList>> sSources;
 
     const std::string key = std::string(path) + "#" + texture;
     auto found = sCuts.find(key);
@@ -48,18 +51,28 @@ inline void* MsDl_CutBeforeTexture(const char* path, const char* texture, size_t
 
         if (opcode == G_RDPPIPESYNC) {
             lastSync = i;
-        } else if ((opcode == G_SETTIMG_OTR_HASH) && (i + 1 < out.size())) {
-            const uint64_t hash = ((uint64_t)out[i + 1].words.w0 << 32) | (uint64_t)(uint32_t)out[i + 1].words.w1;
-            const std::string* name = archiveManager->HashToString(hash);
+        } else if (((opcode == G_SETTIMG_OTR_HASH) && (i + 1 < out.size())) ||
+                   ((opcode == G_SETTIMG_OTR_FILEPATH) && (out[i].words.w1 != 0))) {
+            const std::string* name = nullptr;
+            std::string filePath;
+            if (opcode == G_SETTIMG_OTR_HASH) {
+                const uint64_t hash = ((uint64_t)out[i + 1].words.w0 << 32) | (uint64_t)(uint32_t)out[i + 1].words.w1;
+                name = archiveManager->HashToString(hash);
+            } else { // a mod's XML list names it
+                filePath = (const char*)(uintptr_t)out[i].words.w1;
+                name = &filePath;
+            }
             if ((name != nullptr) && (name->find("TLUT") != std::string::npos)) {
                 paletteSync = lastSync;
             } else if ((name != nullptr) && (name->find(texture) != std::string::npos)) {
                 cut = (paletteSync != SIZE_MAX) ? paletteSync : lastSync;
             }
         }
-        // LUS ResourceFactoryBinaryDisplayListV0: these take two instructions (the second is a hash).
+        // LUS ResourceFactoryBinaryDisplayListV0: these take two instructions (the second is a hash); an XML list's
+        // vertex load by path too (ResourceFactoryXMLDisplayListV0).
         if ((opcode == G_SETTIMG_OTR_HASH) || (opcode == G_DL_OTR_HASH) || (opcode == G_VTX_OTR_HASH) ||
-            (opcode == G_BRANCH_Z_OTR) || (opcode == G_MARKER) || (opcode == G_MTX_OTR) || (opcode == G_MOVEMEM_OTR)) {
+            (opcode == G_BRANCH_Z_OTR) || (opcode == G_MARKER) || (opcode == G_MTX_OTR) || (opcode == G_MOVEMEM_OTR) ||
+            (opcode == G_VTX_OTR_FILEPATH)) {
             i++;
         }
     }
@@ -72,6 +85,7 @@ inline void* MsDl_CutBeforeTexture(const char* path, const char* texture, size_t
     if (cutIndex != nullptr) {
         *cutIndex = cut;
     }
+    sSources[key] = dl;
     auto& stored = sCuts[key];
     stored = std::move(out);
     return stored.data();

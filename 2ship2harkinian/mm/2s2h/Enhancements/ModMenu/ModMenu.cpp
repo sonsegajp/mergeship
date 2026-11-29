@@ -10,6 +10,7 @@
 #include "2s2h/BenGui/MenuTypes.h"
 #include "2s2h/BenGui/BenMenu.h"
 #include "2s2h/BenGui/BenGui.hpp"
+#include <mergeship/ModRouting.hpp>
 
 std::vector<std::string> enabledModFiles;
 std::vector<std::string> disabledModFiles;
@@ -168,7 +169,9 @@ void UpdateModFiles(bool init = false, bool reset = false) {
                 std::vector<std::string> enabledTemp(enabledModFiles);
                 for (std::string mod : enabledTemp) {
                     if (filePaths.contains(mod)) {
-                        GetArchiveManager()->AddArchive(filePaths.at(mod).generic_string());
+                        // MergeShip2 (GitHub #2, #3): one mods folder for both games; a Majora's Mask mod also under
+                        // mm/ (where MM's own resources look for it), an Ocarina of Time mod only under oot/.
+                        MergeShip::MountMod(GetArchiveManager(), modsPath, filePaths.at(mod), false);
                     } else {
                         enabledModFiles.erase(std::find(enabledModFiles.begin(), enabledModFiles.end(), mod));
                         changed = true;

@@ -3,8 +3,9 @@
 #
 #   tools/run_final.sh <testdir> [timeout-seconds] [soh|2ship]
 #
-# <testdir> is build/tests/<name> (or a path) holding script.txt. Tests named mm_* run 2Ship's harness
-# (MERGESHIP_TEST_SCRIPT_MM, first engine 2ship); every other test runs SoH's (MERGESHIP_TEST_SCRIPT_SOH).
+# <testdir> is build/tests/<name> (or a path) holding script.txt. Tests named mm_adult_*, mm_items_*, mm_ooteq_* or
+# mm_songs_*, a test dir holding a file "engine" that says 2ship, or the third argument 2ship run 2Ship's harness
+# (MERGESHIP_TEST_SCRIPT_MM, first engine 2ship); every other test runs SoH's (MERGESHIP_TEST_SCRIPT_SOH), even mm_*.
 # The run happens in a private copy of the staging directory (build/finalrun) with the staged settings and no saves,
 # so a test never touches the user's game, config or files.
 #

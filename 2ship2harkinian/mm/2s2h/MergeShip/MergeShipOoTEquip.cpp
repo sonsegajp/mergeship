@@ -46,6 +46,30 @@ void ResourceMgr_UnpatchGfxByName(const char* path, const char* patchName);
 namespace {
 
 std::unordered_map<std::string, std::vector<Gfx>> sRewrittenDLs;
+// A mod's XML list (an Ocarina of Time mod, mounted under oot/: ModRouting.hpp) keeps its paths as pointers to its own
+// strings (G_*_OTR_FILEPATH): each copy keeps its source alive.
+std::unordered_map<std::string, std::shared_ptr<Fast::DisplayList>> sRewrittenSources;
+
+// The texture a G_SETTIMG_OTR_HASH (a hash in the next instruction) or, in a mod's XML list, a G_SETTIMG_OTR_FILEPATH
+// loads; false for anything else.
+bool TextureNameAt(const std::vector<Gfx>& list, size_t i, const std::shared_ptr<Ship::ArchiveManager>& archives,
+                   std::string& name) {
+    const u8 opcode = (u8)(list[i].words.w0 >> 24);
+    if ((opcode == G_SETTIMG_OTR_HASH) && (i + 1 < list.size())) {
+        const uint64_t hash = ((uint64_t)list[i + 1].words.w0 << 32) | (uint64_t)(uint32_t)list[i + 1].words.w1;
+        const std::string* found = archives->HashToString(hash);
+        if (found == nullptr) {
+            return false;
+        }
+        name = *found;
+        return true;
+    }
+    if ((opcode == G_SETTIMG_OTR_FILEPATH) && (list[i].words.w1 != 0)) {
+        name = (const char*)(uintptr_t)list[i].words.w1;
+        return true;
+    }
+    return false;
+}
 
 bool IsHandTexture(const std::string& name) {
     return (name.find("Gauntlet") != std::string::npos) || (name.find("ClosedHand") != std::string::npos) ||
@@ -57,9 +81,11 @@ bool IsSheathTexture(const std::string& name) {
 }
 
 bool IsExpanded(u8 opcode) {
-    // LUS ResourceFactoryBinaryDisplayListV0: these are 128-bit commands (the second word is a hash).
+    // LUS ResourceFactoryBinaryDisplayListV0: these are 128-bit commands (the second word is a hash); an XML list's
+    // vertex load by path too (ResourceFactoryXMLDisplayListV0).
     return (opcode == G_SETTIMG_OTR_HASH) || (opcode == G_DL_OTR_HASH) || (opcode == G_VTX_OTR_HASH) ||
-           (opcode == G_BRANCH_Z_OTR) || (opcode == G_MARKER) || (opcode == G_MTX_OTR) || (opcode == G_MOVEMEM_OTR);
+           (opcode == G_BRANCH_Z_OTR) || (opcode == G_MARKER) || (opcode == G_MTX_OTR) || (opcode == G_MOVEMEM_OTR) ||
+           (opcode == G_VTX_OTR_FILEPATH);
 }
 
 } // namespace
@@ -87,14 +113,13 @@ extern "C" Gfx* MergeShip_OoTEquip_RewriteDL(const char* path, u32 flags) {
 
     for (size_t i = 0; i < out.size(); i++) {
         u8 opcode = (u8)(out[i].words.w0 >> 24);
+        std::string name;
 
-        if (opcode == G_SETTIMG_OTR_HASH && (i + 1 < out.size())) {
-            uint64_t hash = ((uint64_t)out[i + 1].words.w0 << 32) | (uint64_t)out[i + 1].words.w1;
-            const std::string* name = archiveManager->HashToString(hash);
+        if (TextureNameAt(out, i, archiveManager, name)) {
             // A palette load keeps the texture's state; any other texture decides whether what follows is dropped.
-            if ((name != nullptr) && (name->find("TLUT") == std::string::npos)) {
-                dropping = ((flags & MS_OOTEQ_DL_STRIP_HAND) && IsHandTexture(*name)) ||
-                           ((flags & MS_OOTEQ_DL_STRIP_SHEATH) && IsSheathTexture(*name));
+            if (name.find("TLUT") == std::string::npos) {
+                dropping = ((flags & MS_OOTEQ_DL_STRIP_HAND) && IsHandTexture(name)) ||
+                           ((flags & MS_OOTEQ_DL_STRIP_SHEATH) && IsSheathTexture(name));
             }
         } else if (dropping && ((opcode == 0x05) || (opcode == 0x06) || (opcode == 0x07) || (opcode == G_TRI1_OTR))) {
             // F3DEX2 G_TRI1 / G_TRI2 / G_QUAD, LUS G_TRI1_OTR
@@ -115,6 +140,7 @@ extern "C" Gfx* MergeShip_OoTEquip_RewriteDL(const char* path, u32 flags) {
                 flags, dropped, remapped);
     MergeShipTest_Log("OOTEQ DL %s flags=%u dropped=%zu remapped=%zu size=%zu", resPath, flags, dropped, remapped,
                       out.size());
+    sRewrittenSources[key] = dl;
     auto& stored = sRewrittenDLs[key];
     stored = std::move(out);
     return stored.data();
@@ -146,13 +172,12 @@ extern "C" Gfx* MergeShip_OoTEquip_KeepTextureDL(const char* path, const char* k
 
     for (size_t i = 0; i < out.size(); i++) {
         u8 opcode = (u8)(out[i].words.w0 >> 24);
+        std::string name;
 
-        if (opcode == G_SETTIMG_OTR_HASH && (i + 1 < out.size())) {
-            uint64_t hash = ((uint64_t)out[i + 1].words.w0 << 32) | (uint64_t)out[i + 1].words.w1;
-            const std::string* name = archiveManager->HashToString(hash);
-            if ((name != nullptr) && (name->find("TLUT") == std::string::npos)) {
-                dropping = name->find(keep) == std::string::npos;
-                names += " " + name->substr(name->find_last_of('/') + 1);
+        if (TextureNameAt(out, i, archiveManager, name)) {
+            if (name.find("TLUT") == std::string::npos) {
+                dropping = name.find(keep) == std::string::npos;
+                names += " " + name.substr(name.find_last_of('/') + 1);
             }
         } else if ((opcode == 0x05) || (opcode == 0x06) || (opcode == 0x07) || (opcode == G_TRI1_OTR)) {
             if (dropping) {
@@ -172,6 +197,7 @@ extern "C" Gfx* MergeShip_OoTEquip_KeepTextureDL(const char* path, const char* k
     if (kept == 0) {
         return nullptr; // (the texture is not in the list: the caller keeps what it drew before)
     }
+    sRewrittenSources[key] = dl;
     stored = std::move(out);
     return stored.data();
 }

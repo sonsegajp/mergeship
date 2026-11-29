@@ -15,6 +15,7 @@
 #include "soh/SohGui/SohMenu.h"
 #include "soh/SohGui/SohGui.hpp"
 #include "soh/SohGui/UIWidgets.hpp"
+#include <mergeship/ModRouting.hpp>
 
 std::vector<std::string> enabledModFiles;
 std::vector<std::string> disabledModFiles;
@@ -257,7 +258,9 @@ void UpdateModFiles(bool init = false, bool reset = false) {
                 std::vector<std::string> enabledTemp(enabledModFiles);
                 for (std::string mod : enabledTemp) {
                     if (filePaths.contains(mod)) {
-                        GetArchiveManager()->AddArchive(filePaths.at(mod).generic_string());
+                        // MergeShip2 (GitHub #2, #3): one mods folder for both games; a Majora's Mask mod goes under
+                        // mm/, where Hyrule draws Termina's resources (the masks, young Link, the forms).
+                        MergeShip::MountMod(GetArchiveManager(), modsPath, filePaths.at(mod), true);
                     } else {
                         enabledModFiles.erase(std::find(enabledModFiles.begin(), enabledModFiles.end(), mod));
                         changed = true;

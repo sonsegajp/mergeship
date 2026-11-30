@@ -1,6 +1,7 @@
 #include "global.h"
 #include "vt.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+#include "soh/MergeShip/MergeShipTermina.h" // MergeShip2: MergeShip_OwlWarp_IsActive (GitHub #5)
 
 void (*sKaleidoScopeUpdateFunc)(PlayState* play);
 void (*sKaleidoScopeDrawFunc)(PlayState* play);
@@ -65,6 +66,14 @@ void KaleidoScopeCall_Update(PlayState* play) {
 
     if ((pauseCtx->state != 0) || (pauseCtx->debugState != 0)) {
         if (pauseCtx->state == 1) {
+            // MergeShip2 (GitHub #5): the Song of Soaring's owl-warp map is opened from Message_Update (MM
+            // MSGMODE_TEXT_CLOSING), after this frame's pause check, so the camera still runs once and its interface
+            // puts the ocarina camera's letterbox back; then, paused, nothing lowers it and this wait never ends
+            // (softlock). MM asks for the letterbox to go (ShrinkWindow_Letterbox_SetSizeTarget(0) beside
+            // PAUSE_STATE_OWL_WARP_0); the ask is kept here until it has.
+            if (MergeShip_OwlWarp_IsActive() && (ShrinkWindow_GetVal() != 0)) {
+                Letterbox_SetSizeTarget(0);
+            }
             if (ShrinkWindow_GetCurrentVal() == 0) {
                 HREG(80) = 7;
                 HREG(82) = 3;

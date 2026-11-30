@@ -246,6 +246,12 @@ void MergeShip_Distortion_RemoveRequest(s32 type) {
 
 // MM Distortion_GetUnderwaterCurrentSpeed. OoT's conveyor speed has the same encoding.
 static s32 MergeShip_Distortion_GetUnderwaterCurrentSpeed(PlayState* play, Player* player) {
+    // MM's SurfaceType_IsFloorConveyor returns false with no floor below (poly NULL); OoT's SurfaceType_IsConveyor has no
+    // such check and read poly->flags_vIB through NULL: Zora Link swimming over deep water or into a new area crashed
+    // (GitHub #4: 0xC0000005 reading 0x4 in SurfaceType_IsConveyor, Lake Hylia and the Water Temple). No floor = no current.
+    if (player->actor.floorPoly == NULL) {
+        return 0; // CONVEYOR_SPEED_DISABLED
+    }
     if (!SurfaceType_IsConveyor(&play->colCtx, player->actor.floorPoly, player->actor.floorBgId)) {
         return SurfaceType_GetConveyorSpeed(&play->colCtx, player->actor.floorPoly, player->actor.floorBgId);
     }

@@ -197,6 +197,7 @@ void Sram_InitDebugSave(void);
 #include "src/overlays/actors/ovl_En_Horse/z_en_horse.h" // horse
 #include "soh/MergeShip/MergeShipEpona.h"
 #include "src/overlays/actors/ovl_MM_En_Torch2/z_mm_en_torch2.h" // spawnelegy (BUG-0144)
+#include "src/overlays/actors/ovl_MM_Oceff_Wipe567/z_mm_oceff_wipe567.h" // msgstate (GitHub #5)
 extern u8 gSlotAgeReqs[]; // z_kaleido_scope_PAL.c (beans: the pause page's age rule)
 void MergeShipAnchor_TestLoopback(u8 r, u8 g, u8 b, f32 dx, f32 dz);
 void MergeShipAnchor_TestCommand(const char* args);
@@ -2778,6 +2779,19 @@ void Step() {
                 gSaveContext.equips.buttonItems[0], gSaveContext.buttonStatus[0],
                 CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD), gSaveContext.inventory.equipment, gMergeShipSave.mmEquipOwned,
                 gMergeShipSave.mmEquipSelected, Flags_GetInfTable(INFTABLE_SWORDLESS));
+        } else if (c.op == "msgstate") {
+            // msgstate: the message box, the ocarina and Majora's Mask's song effect (GitHub #5, the Song of Soaring).
+            if (gPlayState != nullptr) {
+                MessageContext* m = &gPlayState->msgCtx;
+                Player* p = GET_PLAYER(gPlayState);
+                OcarinaStaff* playing = AudioOcarina_GetPlayingStaff();
+                Log("MSGSTATE text=0x%X msgMode=%d ocarinaMode=0x%X ocarinaAction=%d lastSong=%d stateTimer=%d "
+                    "staff=%d/%d/%d effect=%d s1=0x%08X s2=0x%08X form=%d pause=%d letterbox=%u/%u csState=%d",
+                    m->textId, m->msgMode, m->ocarinaMode, m->ocarinaAction, m->lastPlayedSong, m->stateTimer,
+                    playing->state, playing->pos, playing->buttonIndex, gMergeShipSongEffectActive,
+                    p->stateFlags1, p->stateFlags2, MergeShip_GetPlayerForm(), gPlayState->pauseCtx.state,
+                    ShrinkWindow_GetVal(), ShrinkWindow_GetCurrentVal(), gPlayState->csCtx.state);
+            }
         } else if (c.op == "warpcs") {
             // warpcs <entrance> <cutsceneIndex>: change scene into an entrance cutscene (e.g. 0x0A0 0xFFF8, Zelda's
             // farewell); follow with "wait", not "waitplay".

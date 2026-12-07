@@ -5,6 +5,7 @@
  */
 
 #include "2s2h/MergeShip/MergeShipAdultMask.h" // MergeShip2
+#include "2s2h/MergeShip/MergeShipAssets.h"    // MergeShip2: OOT_ASSET, the save page's English title
 #include "z_kaleido_scope.h"
 #include "z64map.h"
 #include "z64skybox.h"
@@ -1059,6 +1060,11 @@ void KaleidoScope_DrawPages(PlayState* play, GraphicsContext* gfxCtx) {
             if (IS_PAUSE_STATE_GAMEOVER(pauseCtx)) {
                 POLY_OPA_DISP = KaleidoScope_DrawPageSections(POLY_OPA_DISP, pauseCtx->promptPageVtx, sGameOverTexs);
             } else {
+                // MergeShip2: Majora's Mask's ROM has this page's title only in Japanese (katakana "save": MM never offered a
+                // save on the pause screen; 2Ship's "Pause Menu Save" reuses the page). Ocarina of Time's English
+                // title is the same 80x32 IA8 piece of the same page, read under oot/ while Hyrule's archive is mounted.
+                static const char sSaveTitleENG[] = OOT_ASSET("textures/icon_item_nes_static/gPauseSave10ENGTex");
+                sSaveTexs[5] = MergeShip_IsOcarinaMounted() ? (TexturePtr)sSaveTitleENG : (TexturePtr)gPauseSave10JPNTex;
                 POLY_OPA_DISP = KaleidoScope_DrawPageSections(POLY_OPA_DISP, pauseCtx->promptPageVtx, sSaveTexs);
             }
 

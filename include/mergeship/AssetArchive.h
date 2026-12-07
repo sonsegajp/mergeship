@@ -121,7 +121,18 @@ class AssetArchive final : public Ship::Archive {
                     continue;
                 }
                 if (path.starts_with(alt)) {
-                    AddPath(alt + mPrefix + path.substr(alt.size()), path);
+                    // An alternate asset: its references name it without alt/ (the resource manager adds alt/ when it
+                    // looks it up), so the index takes the plain path. A model mod's new parts are alt-only (MM Adult
+                    // Link.o2r: gLinkAdultSkelLimb_000, mat_*, *_tri_0): left out, the skeleton's limbs and the lists'
+                    // calls kept pointing at the root, where Termina has nothing -- a glitched face, no hands, and a
+                    // null root limb in SkelAnime_DrawFlexLod (BUG-0169/0170/0171).
+                    const std::string plain = path.substr(alt.size());
+                    AddPath(alt + mPrefix + plain, path);
+                    index.emplace_back(CRC64(plain.c_str()), CRC64((mPrefix + plain).c_str()));
+                    if (plain.ends_with(".meta")) {
+                        const std::string resource = plain.substr(0, plain.size() - 5);
+                        index.emplace_back(CRC64(resource.c_str()), CRC64((mPrefix + resource).c_str()));
+                    }
                     continue;
                 }
                 const std::string visible = mPrefix + path;

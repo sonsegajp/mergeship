@@ -928,6 +928,30 @@ void GfxRenderingAPIOGL::StartDrawToFramebuffer(int fb_id, float noise_scale) {
     mCurrentFrameBuffer = fb_id;
 }
 
+void GfxRenderingAPIOGL::ClearColorTransparent() {
+    if (mLastScissorEnabled != 0) {
+        mLastScissorEnabled = 0;
+        glDisable(GL_SCISSOR_TEST);
+    }
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (mLastScissorEnabled != 1) {
+        mLastScissorEnabled = 1;
+        glEnable(GL_SCISSOR_TEST);
+    }
+}
+
+void GfxRenderingAPIOGL::SetAlphaCoverage(bool on) {
+    mAlphaCoverage = on;
+    if (mLastBlendMode == 0) {
+        if (on) {
+            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        } else {
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
+    }
+}
+
 void GfxRenderingAPIOGL::ClearFramebuffer(bool color, bool depth) {
     if (mLastScissorEnabled != 0) {
         mLastScissorEnabled = 0;

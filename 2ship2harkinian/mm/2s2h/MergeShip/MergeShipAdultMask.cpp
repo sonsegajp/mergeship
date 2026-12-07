@@ -48,7 +48,7 @@ extern "C" void MergeShip_AdultMask_Mount(void) {
     if (!sArtMounted) {
         return;
     }
-    static const char sIcon[] = "__OTR__" MS_ADULT_MASK_ICON;
+    alignas(2) static const char sIcon[] = "__OTR__" MS_ADULT_MASK_ICON;
     gItemIcons[ITEM_MS_MASK_ADULT] = (TexturePtr)sIcon; // the Child Mask's while the human is the adult (PlayerUpdate)
     gItemSlots[ITEM_MS_MASK_ADULT] = SLOT_MASK_FIERCE_DEITY; // its cell (SLOT() of it is where a button holds it from)
     for (s32 form = 0; form < PLAYER_FORM_MAX; form++) {

@@ -142,6 +142,8 @@ MS_ENGINE_EXPORT int32_t MsEngine_Init(const MsHostServices* host, int32_t argc,
     UseContextLogger();
     // The settings the player set in SoH (MergeShipSettingsSync.h), when SoH started first; otherwise on the first resume.
     MergeShipSettings_Pull("start");
+    // BUG-0172: SoH's controller bindings into 2Ship's CVars, and the shared deck reloaded from them.
+    MergeShipSettings_Controllers(false, "start");
     ApplyMute();
     sActive = true;
     MergeShipAnchor_OnEngineReady();
@@ -182,6 +184,7 @@ MS_ENGINE_EXPORT void MsEngine_Suspend(void) {
     }
     // Shared settings the player changed in 2Ship's menu go back to SoH (MergeShipSettingsSync.h).
     MergeShipSettings_PushBack();
+    MergeShipSettings_Controllers(true, "suspend"); // BUG-0172: bindings changed in Termina go to SoH
     sContext->GetConsoleVariables()->Save();
 
     auto window = sContext->GetWindow();
@@ -211,6 +214,7 @@ MS_ENGINE_EXPORT void MsEngine_Resume(const MsTransfer* arrival) {
     gfx_texture_cache_clear();
     // SoH's settings as they are now (the player may have changed them in Hyrule): MergeShipSettingsSync.h.
     MergeShipSettings_Pull("resume");
+    MergeShipSettings_Controllers(false, "resume"); // BUG-0172: bindings changed in Hyrule
     // BUG-0096: options Hyrule's menu changed here ("Termina Settings") run what this menu would have (ShipInit).
     MsMenuMirror_ApplyDirty(sContext->GetConsoleVariables().get(), [](const std::string& name) { ShipInit::Init(name); });
 
@@ -242,6 +246,11 @@ MS_ENGINE_EXPORT void MsEngine_Shutdown(void) {
     }
     Ship::Context* previous = Ship::Context::GetRawInstance();
     Ship::Context::SetActiveInstance(sContext);
+    // BUG-0172: closing in Termina, bindings changed here go into SoH's config (SoH has already saved; the next start
+    // builds the deck from shipofharkinian.json).
+    if (sActive) {
+        MergeShipSettings_Controllers(true, "shutdown");
+    }
     sContext->GetConsoleVariables()->Save();
     if (!sContext->IsSharedInstance() && sContext->GetWindow() != nullptr) {
         sContext->GetWindow()->SaveWindowToConfig();

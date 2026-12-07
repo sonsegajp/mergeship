@@ -3,6 +3,7 @@
 // MergeShipChateau.cpp.
 
 #include "global.h"
+#include "soh/MergeShip/MergeShipMMMasks.h" // MERGESHIP_WEARS_MM_MASK_ANY (BUG-0173)
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/MergeShip/MergeShipChateau.h"
 #include "soh/MergeShip/MergeShipForms.h"
@@ -125,7 +126,7 @@ s32 MergeShip_Chateau_CowOffer(Actor* cow, PlayState* play) {
     Player* player = GET_PLAYER(play);
 
     if (!CVarGetInteger(CVAR_ENHANCEMENT("MergeShip.RomaniChateau"), 1) || !MergeShip_IsMajorasMaskMounted() ||
-        (player == NULL) || !MERGESHIP_WEARS_MM_MASK(player, MM_MASK_ROMANI)) {
+        (player == NULL) || !MERGESHIP_WEARS_MM_MASK_ANY(player, MM_MASK_ROMANI)) {
         return false;
     }
     GiveItemEntryFromActor(cow, play, MergeShip_Chateau_GetItemEntry(), 10000.0f, 100.0f);

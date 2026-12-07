@@ -85,7 +85,7 @@ void MergeShip_GiantsMask_Action_89(Player* this, PlayState* play);
 void MergeShip_GiantsMask_Action_90(Player* this, PlayState* play);
 
 s32 MergeShip_GiantsMask_IsWornBy(Player* player) {
-    return (player != NULL) && (player->actor.id == ACTOR_PLAYER) && MERGESHIP_WEARS_MM_MASK(player, MM_MASK_GIANT);
+    return (player != NULL) && (player->actor.id == ACTOR_PLAYER) && MERGESHIP_WEARS_MM_MASK_ANY(player, MM_MASK_GIANT);
 }
 
 // MM `player->currentMask == PLAYER_MASK_GIANT` (En_Elf, En_Bom, the interface, the camera).
@@ -563,12 +563,12 @@ void MergeShip_GiantsMask_Use(PlayState* play, Player* this) {
 
     // MergeShip2: the Giant's Mask goes on only where MergeShip.GiantsMaskInLairs allows it (its button is disabled
     // elsewhere, as MM disables it outside Twinmold's lair); it can always come off.
-    if (!MERGESHIP_WEARS_MM_MASK(this, MM_MASK_GIANT) && !MergeShip_GiantsMaskAllowedHere(play)) {
+    if (!MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_GIANT) && !MergeShip_GiantsMaskAllowedHere(play)) {
         MergeShip_PlayMMSfxCentered(MM_NA_SE_SY_ERROR);
         return;
     }
 
-    if ((!MERGESHIP_WEARS_MM_MASK(this, MM_MASK_GIANT) &&
+    if ((!MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_GIANT) &&
          ((gSaveContext.magicState != MAGIC_STATE_IDLE) || (gSaveContext.magic == 0))) ||
         (!(this->stateFlags1 & PLAYER_STATE1_IN_WATER) &&
          BgCheck_EntityCheckCeiling(&play->colCtx, &ceilingY, &this->actor.world.pos,
@@ -605,7 +605,7 @@ void MergeShip_GiantsMask_CheckMagic(PlayState* play, Player* this) {
         MergeShip_MMMasks_BlocksItems(this) || func_8008F128(this) || MERGESHIP_FORM_IS_MM(this->mergeShipForm)) {
         return;
     }
-    if (MERGESHIP_WEARS_MM_MASK(this, MM_MASK_GIANT) && (gSaveContext.magic == 0)) {
+    if (MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_GIANT) && (gSaveContext.magic == 0)) {
         MergeShip_GiantsMask_func_80838A20(play, this);
     }
 }
@@ -625,7 +625,7 @@ static void MergeShip_GiantsMask_ForceOff(PlayState* play, Player* this) {
         sGiantsMask.draining = false;
         Magic_Reset(play);
     }
-    if (MERGESHIP_WEARS_MM_MASK(this, MM_MASK_GIANT)) {
+    if (MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_GIANT)) {
         this->prevMask = this->currentMask;
         this->currentMask = PLAYER_MASK_NONE;
     }
@@ -781,7 +781,7 @@ s32 MergeShip_GiantsMask_PlayVoiceSfx(Player* this, u16 sfxId) {
     static s8 sGiantsMaskReverbAdd = 0x40;    // MM sGiantsMaskReverbAdd
     u16 mmSfxId;
 
-    if (!MERGESHIP_WEARS_MM_MASK(this, MM_MASK_GIANT)) {
+    if (!MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_GIANT)) {
         return false;
     }
     mmSfxId = MergeShip_OoTToMMSfxId(sfxId);
@@ -794,7 +794,7 @@ s32 MergeShip_GiantsMask_PlayVoiceSfx(Player* this, u16 sfxId) {
 
 // MM Player_AnimSfx_PlayFloorWalk: `if (this->currentMask == PLAYER_MASK_GIANT) sfxId = NA_SE_PL_GIANT_WALK`.
 s32 MergeShip_GiantsMask_PlayWalkSfx(Player* this, f32 freqVolumeLerp) {
-    if (!MERGESHIP_WEARS_MM_MASK(this, MM_MASK_GIANT)) {
+    if (!MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_GIANT)) {
         return false;
     }
     MergeShip_MMSfx_PlayAtPosForMetalEffectsWithSyncedFreqAndVolume(&this->actor.projectedPos, MM_NA_SE_PL_GIANT_WALK,

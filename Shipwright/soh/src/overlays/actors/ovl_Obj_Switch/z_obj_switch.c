@@ -9,6 +9,7 @@
 #include "vt.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/MergeShip/MergeShipHammerObjects.h" // MergeShip2 option GoronHammerObjects
+#include "soh/OTRGlobals.h"                       // MergeShip2: CVarGetInteger (EyeSwitchHookshot)
 
 #define FLAGS ACTOR_FLAG_UPDATE_CULLING_DISABLED
 
@@ -222,6 +223,13 @@ void ObjSwitch_InitTrisCollider(ObjSwitch* this, PlayState* play, ColliderTrisIn
 
     Collider_InitTris(play, colliderTris);
     Collider_SetTris(play, colliderTris, &this->dyna.actor, colliderTrisInit, this->tris.items);
+
+    // MergeShip2 option EyeSwitchHookshot (on in the Zelda Engine mod): eye switches also take the hookshot
+    if (colliderTrisInit == &trisColliderEye && CVarGetInteger("gMergeShip.EyeSwitchHookshot", 0)) {
+        for (i = 0; i < colliderTris->count; i++) {
+            colliderTris->elements[i].info.bumper.dmgFlags |= DMG_HOOKSHOT;
+        }
+    }
 
     for (i = 0; i < 2; i++) {
         for (j = 0; j < 3; j++) {

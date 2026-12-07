@@ -481,7 +481,7 @@ void MMEnElforg_FreeFloating(MMEnElforg* this, PlayState* play) {
     SkelAnime_Update(&this->skelAnime);
 
     // MM Player_GetMask(play) == PLAYER_MASK_GREAT_FAIRY
-    if (MERGESHIP_WEARS_MM_MASK(player, MM_MASK_GREAT_FAIRY)) {
+    if (MERGESHIP_WEARS_MM_MASK_ANY(player, MM_MASK_GREAT_FAIRY)) {
         pos = player->bodyPartsPos[PLAYER_BODYPART_WAIST];
         this->targetSpeedXZ = 5.0f;
         MMEnElforg_MoveToTarget(this, &pos);
@@ -530,7 +530,7 @@ void MMEnElforg_FreeFloating(MMEnElforg* this, PlayState* play) {
         Actor_UpdateBgCheckInfo(play, &this->actor, 20.0f, 20.0f, 20.0f, 1 | 2 | 4);
         MMEnElforg_SetStrayFairyNearby(this, play);
 
-        if (MERGESHIP_WEARS_MM_MASK(player, MM_MASK_GREAT_FAIRY)) {
+        if (MERGESHIP_WEARS_MM_MASK_ANY(player, MM_MASK_GREAT_FAIRY)) {
             if (!(this->strayFairyFlags & MM_STRAY_FAIRY_FLAG_GREAT_FAIRYS_MASK_EQUIPPED)) {
                 // MM Audio_PlaySfx(NA_SE_SY_FAIRY_MASK_SUCCESS)
                 MergeShip_PlayMMSfxCentered(MM_NA_SE_SY_FAIRY_MASK_SUCCESS);

@@ -1685,6 +1685,9 @@ static f32 sMergeShipFocus;     // how far the background's blur has come in (0 
 static f32 sMergeShipFocusAt;   // the distance in focus
 static f32 sMergeShipFocusWide; // how far either side of it stays sharp
 
+// MergeShip2: a full-screen blur amount (0..1) the Zelda Engine mod sets while its item/mask row is open
+f32 gMergeShipOverlayBlur = 0.0f;
+
 static void Play_MergeShipPost(PlayState* play, Gfx* slot) {
     GraphicsContext* gfxCtx = play->state.gfxCtx;
     s32 glow = CVarGetInteger("gMergeShip.Glow", 0);
@@ -1694,7 +1697,8 @@ static void Play_MergeShipPost(PlayState* play, Gfx* slot) {
     f32* p = sMergeShipPost;
     Gfx* gfx;
 
-    if (slot == NULL || (!glow && !film && !corners && !blur) || !MergeShipPort3ds_ShadowsSupported()) {
+    if (slot == NULL || (!glow && !film && !corners && !blur && gMergeShipOverlayBlur <= 0.0f) ||
+        !MergeShipPort3ds_ShadowsSupported()) {
         sMergeShipFocus = 0.0f;
         return;
     }
@@ -1743,6 +1747,13 @@ static void Play_MergeShipPost(PlayState* play, Gfx* slot) {
         p[11] = 260.0f + sMergeShipFocusAt * 0.6f;
     } else {
         sMergeShipFocus = 0.0f;
+    }
+    if (gMergeShipOverlayBlur > 0.0f) {
+        // the whole picture out of focus (focus at the camera, no sharp band) behind the Zelda Engine's row
+        p[8] = MAX(p[8], gMergeShipOverlayBlur);
+        p[9] = 1.0f;
+        p[10] = 1.0f;
+        p[11] = 1.0f;
     }
     slot->words.w1 = (uintptr_t)sMergeShipPost;
 

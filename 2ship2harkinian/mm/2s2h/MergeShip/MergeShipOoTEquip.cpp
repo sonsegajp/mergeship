@@ -29,6 +29,7 @@ extern "C" {
 #include "variables.h"
 extern PlayState* gPlayState;
 void MergeShipTest_Log(const char* fmt, ...);
+bool ResourceMgr_IsAltAssetsEnabled();
 void ResourceMgr_PatchGfxByName(const char* path, const char* patchName, int index, Gfx instruction);
 void ResourceMgr_UnpatchGfxByName(const char* path, const char* patchName);
 }
@@ -80,6 +81,13 @@ bool IsSheathTexture(const std::string& name) {
     return name.find("Sheath") != std::string::npos;
 }
 
+// BUG-0177: a list is copied as the archives give it while "Enable Mods" (alternate assets) is on or off; a copy made
+// in one state was drawn in the other after the player switched (a mod's adult model with the mods off, the stock one
+// with them on). One copy per state.
+std::string AltKey() {
+    return ResourceMgr_IsAltAssetsEnabled() ? "#alt" : "";
+}
+
 bool IsExpanded(u8 opcode) {
     // LUS ResourceFactoryBinaryDisplayListV0: these are 128-bit commands (the second word is a hash); an XML list's
     // vertex load by path too (ResourceFactoryXMLDisplayListV0).
@@ -91,7 +99,7 @@ bool IsExpanded(u8 opcode) {
 } // namespace
 
 extern "C" Gfx* MergeShip_OoTEquip_RewriteDL(const char* path, u32 flags) {
-    std::string key = std::string(path) + "#" + std::to_string(flags);
+    std::string key = std::string(path) + "#" + std::to_string(flags) + AltKey();
     auto found = sRewrittenDLs.find(key);
     if (found != sRewrittenDLs.end()) {
         return found->second.data();
@@ -151,7 +159,7 @@ extern "C" Gfx* MergeShip_OoTEquip_RewriteDL(const char* path, u32 flags) {
 // hand and MM's Hero's Bow together: with the hand's texture kept, it is the hand alone, where MM holds a bow in first
 // person, for Hyrule's Fairy Bow to be put in. The list's textures are logged once, in order.
 extern "C" Gfx* MergeShip_OoTEquip_KeepTextureDL(const char* path, const char* keep) {
-    std::string key = std::string(path) + "#keep#" + keep;
+    std::string key = std::string(path) + "#keep#" + keep + AltKey();
     auto found = sRewrittenDLs.find(key);
     if (found != sRewrittenDLs.end()) {
         return found->second.empty() ? nullptr : found->second.data();

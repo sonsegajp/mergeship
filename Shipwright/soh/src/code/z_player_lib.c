@@ -1326,8 +1326,10 @@ u8 Player_GetMask(PlayState* play) {
     // MergeShip2: a transformed player's currentMask is the form's MM mask. Ocarina of Time's actors
     // size their mask tables by PLAYER_MASK_MAX and have no reactions for these, so to them the player
     // wears no mask -- MergeShip2 (soh_fd): unless a Hyrule mask is worn over the form ("Forms Wear Trade Masks").
+    // (MM's own masks react through MergeShipMaskReactions.c, one Ocarina of Time actor at a time.)
     if (this->currentMask >= PLAYER_MASK_MAX) {
-        return MERGESHIP_FORM_IS_MM(this->mergeShipForm) ? MergeShip_SohFd_FormTradeMask() : PLAYER_MASK_NONE;
+        u8 overForm = MERGESHIP_FORM_IS_MM(this->mergeShipForm) ? MergeShip_SohFd_FormTradeMask() : PLAYER_MASK_NONE;
+        return (overForm < PLAYER_MASK_MAX) ? overForm : PLAYER_MASK_NONE; // (BUG-0173: an MM mask over a form)
     }
     return this->currentMask;
 }
@@ -2694,6 +2696,11 @@ static void MergeShip_DrawMaskOnHead(PlayState* play, Player* player, Gfx** dLis
     if ((player->unk_6AD != 0) && (Math_Vec3f_DistXYZ(&play->view.eye, &player->actor.focus.pos) < 40.0f)) {
         return;
     }
+    // MergeShip2 (BUG-0173): one of MM's masks worn over a form ("Forms Wear Trade Masks"), from the form's head (its
+    // matrix is on the stack here whether or not the form's head limb has a list of its own).
+    if (MERGESHIP_FORM_IS_MM(player->mergeShipForm) && PLAYER_MASK_IS_MM_REGULAR(MergeShip_SohFd_FormTradeMask())) {
+        MergeShip_MMMasks_DrawOnHead(play, player);
+    }
     if ((*dList != NULL) && PLAYER_MASK_IS_MM_REGULAR(mask)) {
         // MergeShip2: MM -- a human's mask is not on his face for the first 12 frames of gPlayerAnim_cl_setmask (the
         // Giant's Mask is in his hand then, MergeShip_GiantsMask_DrawInHand).
@@ -3220,6 +3227,17 @@ void Pause_DrawTriforceSpot(PlayState* play, s32 showLightColumn) {
     rotation += 0x03E8;
 }
 
+// MergeShip2 Zelda Engine mod (ZePause.inc): the pause Link on a clear background while set.
+s32 gMergeShipPauseLinkClear = 0;
+
+// G_REGS_EX 14 (libultraship): 1 clears the framebuffer being drawn to transparent and has blended draws add their
+// coverage to its alpha; 0 ends that.
+static Gfx* MergeShip_ClearPicture(Gfx* gfx, s32 on) {
+    gfx->words.w0 = (0x4Fu << 24) | (14u << 16);
+    gfx->words.w1 = (uintptr_t)on;
+    return gfx + 1;
+}
+
 void Player_DrawPauseImpl(PlayState* play, void* gameplayKeep, void* linkObject, SkelAnime* skelAnime, Vec3f* pos,
                           Vec3s* rot, f32 scale, s32 sword, s32 tunic, s32 shield, s32 boots, s32 width, s32 height,
                           Vec3f* eye, Vec3f* at, f32 fovy, void* colorFrameBuffer, void* depthFrameBuffer) {
@@ -3286,8 +3304,14 @@ void Player_DrawPauseImpl(PlayState* play, void* gameplayKeep, void* linkObject,
     gDPSetColorImage(POLY_OPA_DISP++, G_IM_FMT_RGBA, G_IM_SIZ_16b, width, colorFrameBuffer);
     gDPSetCycleType(POLY_OPA_DISP++, G_CYC_FILL);
     gDPSetRenderMode(POLY_OPA_DISP++, G_RM_NOOP, G_RM_NOOP2);
-    gDPSetFillColor(POLY_OPA_DISP++, (GPACK_RGBA5551(0, 0, 0, 1) << 16) | GPACK_RGBA5551(0, 0, 0, 1));
+    // MergeShip2 Zelda Engine mod: a clear background when its pause screen draws Link (ZePause.inc)
+    gDPSetFillColor(POLY_OPA_DISP++, (GPACK_RGBA5551(0, 0, 0, gMergeShipPauseLinkClear ? 0 : 1) << 16) |
+                                         GPACK_RGBA5551(0, 0, 0, gMergeShipPauseLinkClear ? 0 : 1));
     gDPFillRectangle(POLY_OPA_DISP++, 0, 0, width - 1, height - 1);
+    if (gMergeShipPauseLinkClear) {
+        gDPPipeSync(POLY_OPA_DISP++);
+        POLY_OPA_DISP = MergeShip_ClearPicture(POLY_OPA_DISP, 1);
+    }
 
     gDPPipeSync(POLY_OPA_DISP++);
 
@@ -3351,6 +3375,9 @@ void Player_DrawPauseImpl(PlayState* play, void* gameplayKeep, void* linkObject,
         gSPClearExtraGeometryMode(POLY_XLU_DISP++, G_EX_INVERT_CULLING);
     }
 
+    if (gMergeShipPauseLinkClear) {
+        POLY_XLU_DISP = MergeShip_ClearPicture(POLY_XLU_DISP, 0);
+    }
     gSPEndDisplayList(POLY_OPA_DISP++);
     gSPEndDisplayList(POLY_XLU_DISP++);
 
@@ -3471,6 +3498,142 @@ void Player_DrawPause(PlayState* play, u8* segment, SkelAnime* skelAnime, Vec3f*
                          boots, PAUSE_EQUIP_PLAYER_WIDTH, PAUSE_EQUIP_PLAYER_HEIGHT, &eye, &at, 60.0f,
                          play->state.gfxCtx->curFrameBuffer,
                          play->state.gfxCtx->curFrameBuffer + (PAUSE_EQUIP_PLAYER_WIDTH * PAUSE_EQUIP_PLAYER_HEIGHT));
+}
+
+// MergeShip2 Zelda Engine mod (ZePause.inc): items' own get-item models (Ocarina of Time's GetItem_Draw, or
+// Majora's Mask's from mm.o2r), each in its cell of a cols x rows grid of 64 x 64 cells in a framebuffer of its own,
+// on a clear background, drawn from the work list and set up as Player_DrawPauseImpl sets up the pause Link. Each
+// cell's viewport and scissor go into both the opaque and the translucent list, so glass and glows land in their own
+// cells. The pause screen then draws the cells where it wants them.
+int gfx_create_framebuffer(uint32_t width, uint32_t height, uint32_t native_width, uint32_t native_height,
+                           uint8_t resize, bool forceFixedAspect);
+void MergeShip_DrawMMGetItem(PlayState* play, int mmGid); // MergeShipTerminaGiDraw.cpp
+
+typedef struct {
+    s16 gid;   // Ocarina of Time get-item draw id, or -1
+    s16 mmGid; // Majora's Mask get-item draw id, or -1
+    s16 rotX;
+    s16 rotY;
+    f32 scale;
+    f32 lift;
+} MergeShipPauseModel;
+
+void MergeShip_DrawPauseModels(PlayState* play, s32* fb, s32 cols, s32 rows, const MergeShipPauseModel* models,
+                               s32 count, f32 distance) {
+    static Lights1 lights1 = gdSPDefLights1(95, 90, 85, 255, 250, 240, 60, 70, -90);
+    static Vec3f lightDir = { 60.0f, 70.0f, -90.0f };
+    const s32 width = cols * 64;
+    const s32 height = rows * 64;
+    Vec3f eye = { 0.0f, 0.0f, -distance };
+    u16 perspNorm;
+    Mtx* perspMtx = Graph_Alloc(play->state.gfxCtx, sizeof(Mtx));
+    Mtx* lookAtMtx = Graph_Alloc(play->state.gfxCtx, sizeof(Mtx));
+    void* color = play->state.gfxCtx->curFrameBuffer;
+    void* depth = (u16*)play->state.gfxCtx->curFrameBuffer + width * height;
+    Gfx* opaRef;
+    Gfx* xluRef;
+    s32 i;
+
+    if (*fb == -1) {
+        *fb = gfx_create_framebuffer(width, height, width, height, true, true);
+    }
+
+    OPEN_DISPS(play->state.gfxCtx);
+
+    gsSPSetFB(WORK_DISP++, *fb);
+    opaRef = POLY_OPA_DISP;
+    POLY_OPA_DISP++;
+    xluRef = POLY_XLU_DISP;
+    POLY_XLU_DISP++;
+    gSPDisplayList(WORK_DISP++, POLY_OPA_DISP);
+    gSPDisplayList(WORK_DISP++, POLY_XLU_DISP);
+    gsSPResetFB(WORK_DISP++);
+
+    gSPSegment(POLY_OPA_DISP++, 0x00, NULL);
+    gDPPipeSync(POLY_OPA_DISP++);
+    gSPLoadGeometryMode(POLY_OPA_DISP++, 0);
+    gSPTexture(POLY_OPA_DISP++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_OFF);
+    gDPSetCombineMode(POLY_OPA_DISP++, G_CC_SHADE, G_CC_SHADE);
+    gDPSetOtherMode(POLY_OPA_DISP++,
+                    G_AD_DISABLE | G_CD_MAGICSQ | G_CK_NONE | G_TC_FILT | G_TF_BILERP | G_TT_NONE | G_TL_TILE |
+                        G_TD_CLAMP | G_TP_PERSP | G_CYC_FILL | G_PM_NPRIMITIVE,
+                    G_AC_NONE | G_ZS_PIXEL | G_RM_NOOP | G_RM_NOOP2);
+    gSPLoadGeometryMode(POLY_OPA_DISP++, G_ZBUFFER | G_SHADE | G_CULL_BACK | G_LIGHTING | G_SHADING_SMOOTH);
+    gDPSetScissor(POLY_OPA_DISP++, G_SC_NON_INTERLACE, 0, 0, width, height);
+    gSPClipRatio(POLY_OPA_DISP++, FRUSTRATIO_1);
+
+    gDPSetColorImage(POLY_OPA_DISP++, G_IM_FMT_RGBA, G_IM_SIZ_16b, width, depth);
+    gDPSetCycleType(POLY_OPA_DISP++, G_CYC_FILL);
+    gDPSetRenderMode(POLY_OPA_DISP++, G_RM_NOOP, G_RM_NOOP2);
+    gDPSetFillColor(POLY_OPA_DISP++, (GPACK_ZDZ(G_MAXFBZ, 0) << 16) | GPACK_ZDZ(G_MAXFBZ, 0));
+    gDPFillRectangle(POLY_OPA_DISP++, 0, 0, width - 1, height - 1);
+    gDPPipeSync(POLY_OPA_DISP++);
+    gDPSetColorImage(POLY_OPA_DISP++, G_IM_FMT_RGBA, G_IM_SIZ_16b, width, color);
+    gDPSetCycleType(POLY_OPA_DISP++, G_CYC_FILL);
+    gDPSetRenderMode(POLY_OPA_DISP++, G_RM_NOOP, G_RM_NOOP2);
+    gDPSetFillColor(POLY_OPA_DISP++, (GPACK_RGBA5551(0, 0, 0, 0) << 16) | GPACK_RGBA5551(0, 0, 0, 0));
+    gDPFillRectangle(POLY_OPA_DISP++, 0, 0, width - 1, height - 1);
+    gDPPipeSync(POLY_OPA_DISP++);
+    POLY_OPA_DISP = MergeShip_ClearPicture(POLY_OPA_DISP, 1);
+    gDPSetDepthImage(POLY_OPA_DISP++, depth);
+
+    guPerspective(perspMtx, &perspNorm, 30.0f, 1.0f, 5.0f, 2000.0f, 1.0f);
+    gSPPerspNormalize(POLY_OPA_DISP++, perspNorm);
+    gSPMatrix(POLY_OPA_DISP++, perspMtx, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION);
+    guLookAt(lookAtMtx, 0.0f, 0.0f, -distance, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    gSPMatrix(POLY_OPA_DISP++, lookAtMtx, G_MTX_NOPUSH | G_MTX_MUL | G_MTX_PROJECTION);
+    gSPSetLights1(POLY_OPA_DISP++, lights1);
+    func_80093C80(play);
+    POLY_OPA_DISP = Gfx_SetFog2(POLY_OPA_DISP++, 0, 0, 0, 0, 997, 1000);
+
+    for (i = 0; i < count && i < cols * rows; i++) {
+        const MergeShipPauseModel* m = &models[i];
+        const s32 x0 = (i % cols) * 64;
+        const s32 y0 = (i / cols) * 64;
+        Vp* vp;
+        Vec3f pos;
+        Vec3s rot;
+
+        if (m->gid < 0 && m->mmGid < 0) {
+            continue;
+        }
+        vp = Graph_Alloc(play->state.gfxCtx, sizeof(Vp));
+        vp->vp.vscale[0] = 32 << 2;
+        vp->vp.vscale[1] = 32 << 2;
+        vp->vp.vscale[2] = G_MAXZ / 2;
+        vp->vp.vscale[3] = 0;
+        vp->vp.vtrans[0] = (x0 + 32) << 2;
+        vp->vp.vtrans[1] = (y0 + 32) << 2;
+        vp->vp.vtrans[2] = G_MAXZ / 2;
+        vp->vp.vtrans[3] = 0;
+        gSPViewport(POLY_OPA_DISP++, vp);
+        gSPViewport(POLY_XLU_DISP++, vp);
+        gDPSetScissor(POLY_OPA_DISP++, G_SC_NON_INTERLACE, x0, y0, x0 + 64, y0 + 64);
+        gDPSetScissor(POLY_XLU_DISP++, G_SC_NON_INTERLACE, x0, y0, x0 + 64, y0 + 64);
+
+        pos.x = 0.0f;
+        pos.y = m->lift;
+        pos.z = 0.0f;
+        rot.x = m->rotX;
+        rot.y = m->rotY;
+        rot.z = 0;
+        Matrix_SetTranslateRotateYXZ(pos.x, pos.y, pos.z, &rot);
+        Matrix_Scale(m->scale, m->scale, m->scale, MTXMODE_APPLY);
+        func_8002EABC(&pos, &eye, &lightDir, play->state.gfxCtx);
+        if (m->mmGid >= 0) {
+            MergeShip_DrawMMGetItem(play, m->mmGid);
+        } else {
+            GetItem_Draw(play, m->gid);
+        }
+    }
+
+    POLY_XLU_DISP = MergeShip_ClearPicture(POLY_XLU_DISP, 0);
+    gSPEndDisplayList(POLY_OPA_DISP++);
+    gSPEndDisplayList(POLY_XLU_DISP++);
+    gSPBranchList(opaRef, POLY_OPA_DISP);
+    gSPBranchList(xluRef, POLY_XLU_DISP);
+
+    CLOSE_DISPS(play->state.gfxCtx);
 }
 
 // MergeShip2: Majora's Mask's Zora drawing (see the file).

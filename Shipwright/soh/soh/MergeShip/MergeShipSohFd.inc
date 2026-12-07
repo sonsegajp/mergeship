@@ -73,7 +73,9 @@ void MergeShip_SohFd_ProcessFormTradeMask(Player* this) {
         !GameInteractor_Should(VB_PLAYER_UNEQUIP_MASK_WITHOUT_BUTTON, true, this)) {
         return;
     }
-    maskItemAction = mask - 1 + PLAYER_IA_MASK_KEATON;
+    maskItemAction = PLAYER_MASK_IS_MM_REGULAR(mask) // (BUG-0173: one of MM's masks)
+                         ? (PLAYER_IA_MM_MASK_TRUTH + (PLAYER_MASK_TO_MM_MASK(mask) - MM_MASK_TRUTH))
+                         : (mask - 1 + PLAYER_IA_MASK_KEATON);
     onButton = Player_ItemIsItemAction(C_BTN_ITEM(0), maskItemAction) ||
                Player_ItemIsItemAction(C_BTN_ITEM(1), maskItemAction) ||
                Player_ItemIsItemAction(C_BTN_ITEM(2), maskItemAction);
@@ -100,14 +102,23 @@ void MergeShip_SohFd_CarryTradeMask(Player* this) {
 // as Link, he wears it himself. maskMemory follows it, for "Persistent Masks".
 void MergeShip_SohFd_AfterFormChange(Player* this, u8 form) {
     u8 mask = MergeShip_SohFd_FormTradeMask();
+    // BUG-0173: one of MM's masks is remembered as MM's (gMergeShipSave.equippedMMMask, MergeShip_MMMasks_Use), never
+    // in Ocarina of Time's maskMemory, which holds Hyrule's masks only.
+    const s32 mmMask = PLAYER_MASK_IS_MM_REGULAR(mask);
 
     if (MERGESHIP_FORM_IS_MM(form)) {
-        gSaveContext.ship.maskMemory = mask;
+        if (!mmMask) {
+            gSaveContext.ship.maskMemory = mask;
+        }
         return;
     }
     if (mask != PLAYER_MASK_NONE) {
         this->currentMask = mask;
-        gSaveContext.ship.maskMemory = mask;
+        if (mmMask) {
+            gMergeShipSave.equippedMMMask = PLAYER_MASK_TO_MM_MASK(mask);
+        } else {
+            gSaveContext.ship.maskMemory = mask;
+        }
     }
     MergeShip_SohFd_SetFormTradeMask(PLAYER_MASK_NONE);
 }

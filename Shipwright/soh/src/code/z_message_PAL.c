@@ -20,6 +20,7 @@
 #include "soh/MergeShip/MergeShipChateau.h" // MergeShip2: MM's Chateau Romani, a 32x32 message icon
 #include "soh/MergeShip/MergeShipMMItems.h" // MergeShip2: MM's keg, box, bottle contents, trade items (32x32 icons)
 #include "soh/MergeShip/MergeShipPicto.h"   // MergeShip2: the Pictograph Box's "Keep this picture?"
+#include "soh/MergeShip/MergeShipEpona.h"   // MergeShip2: young Link's Epona (MergeShip_Epona_OnSongPlayed)
 
 s32 MergeShipTest_Clean(void); // MergeShip2: test harness -- 1 while a script wants nothing but the scene in the picture
 

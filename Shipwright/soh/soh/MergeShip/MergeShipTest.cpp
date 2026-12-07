@@ -163,6 +163,8 @@
 #include "soh/Enhancements/randomizer/randomizerEnumStrings.h"
 #include "soh/Enhancements/randomizer/randomizer.h" // Randomizer_ParseCheckSetting (GitHub issue #1)
 #include "soh/MergeShip/MergeShipTerminaGiDraw.h"
+void MergeShipTest_PlantAllBeans(); // hook_handlers.cpp (BUG-0168)
+
 namespace SohGui {
 void UpdateMenuLocations(); // SohMenuRandomizer.cpp: the Check Locations page's reader (GitHub issue #1)
 }
@@ -2424,6 +2426,11 @@ void Step() {
             // MM form order: 0 Fierce Deity, 1 Goron, 2 Zora, 3 Deku.
             MergeShip_GiveTransformationMask((u8)ParseInt(arg(0)));
             Log("GIVEMASK %s", arg(0).c_str());
+        } else if (c.op == "plantbeans") {
+            // plantbeans: "Skip Planting Beans"'s planting of every patch (BUG-0168: each patch's flag goes out on
+            // Anchor), as a received bean pack runs it.
+            MergeShipTest_PlantAllBeans();
+            Log("PLANTBEANS");
         } else if (c.op == "givemmmask") {
             if (arg(0) == "all") {
                 for (int m = MM_MASK_TRUTH; m < MM_MASK_MAX; m++) {

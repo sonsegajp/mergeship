@@ -143,5 +143,16 @@ class GfxRenderingAPI {
     bool mSrgbMode = false;
     float mCurrentPrimDepth = 0.0f;
     bool mPrimDepthDirty = true;
+
+  public:
+    // MergeShip2 (G_REGS_EX 14): pictures with a clear background. Clears the current framebuffer's colour to
+    // transparent black; while alpha coverage is on, blended draws also add their coverage to the framebuffer's
+    // alpha (a = src + dst * (1 - src)), so the picture comes out premultiplied. Defaults: an opaque clear, no change.
+    virtual void ClearColorTransparent() {
+        ClearFramebuffer(true, false);
+    }
+    virtual void SetAlphaCoverage(bool on) {
+        (void)on;
+    }
 };
 } // namespace Fast

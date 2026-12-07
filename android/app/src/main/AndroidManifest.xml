@@ -7,6 +7,8 @@
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <!-- Google TV / Android TV (TV-only devices such as TCL's QM6K): the launcher row entry below -->
+    <uses-feature android:name="android.software.leanback" android:required="false" />
 
     <!-- Anchor (online co-op) -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -22,7 +24,8 @@
         android:hardwareAccelerated="true"
         android:extractNativeLibs="true"
         android:appCategory="game"
-        android:isGame="true">
+        android:isGame="true"
+        android:banner="@drawable/banner">
 
         <activity
             android:name="com.mergeship2.app.MainActivity"
@@ -38,6 +41,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
     </application>

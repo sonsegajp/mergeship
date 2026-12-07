@@ -287,6 +287,12 @@ bool Host::LoadEngines() {
         auto engine = std::make_unique<Engine>();
         engine->key = key;
         if (!engine->module.Load(library)) {
+            if (!mEngines.empty()) {
+                // An APK without lib2ship.so (a quick OoT-only test package): OoT runs, Termina's door stays shut
+                // (RequestTransfer refuses a game that is not loaded).
+                Logf("warning: cannot load %s (%s): running without it", key, engine->module.Error().c_str());
+                continue;
+            }
             Logf("ERROR: cannot load %s: %s", key, engine->module.Error().c_str());
             return false;
         }

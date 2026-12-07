@@ -755,6 +755,17 @@ extern "C" void MergeShip_AdultLink_LogState(const char* tag) {
                       BUTTON_ITEM_EQUIP(0, EQUIP_SLOT_B), GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD), player->currentShield,
                       player->heldItemId, player->heldItemAction, player->leftHandType, player->rightHandType,
                       player->sheathType, player->currentMask, player->stateFlags1);
+    // (BUG-0169/0170: whether the skeleton the player has is the mod's alternate one or the stock one)
+    auto rm = Ship::Context::GetRawInstance()->GetResourceManager();
+    auto segOf = [&](const std::string& path) -> void* {
+        auto res = rm->LoadResource(path, true);
+        return (res != nullptr) ? ((SkeletonHeader*)res->GetRawPointer())->segment : nullptr;
+    };
+    void* alt = segOf("alt/oot/objects/object_link_boy/gLinkAdultSkel");
+    void* stock = segOf("oot/objects/object_link_boy/gLinkAdultSkel");
+    void* have = (void*)player->skelAnime.skeleton;
+    MergeShipTest_Log("%s skeleton altAssets=%d is=%s (alt %p stock %p have %p)", tag, rm->IsAltAssetsEnabled() ? 1 : 0,
+                      (have == alt) ? "alt" : (have == stock) ? "stock" : "other", alt, stock, have);
 }
 
 bool MergeShipTest_AdultLinkCommand(const std::string& op, const std::vector<std::string>& args) {

@@ -12,6 +12,7 @@
 //   Gibdo/Captain's/Garo MM ovl_En_Rd         ReDeads dance instead of attacking          MergeShip.RedeadDance
 //   Mask of Truth        OoT's own checks     reads Gossip Stones like OoT's mask         MergeShip.TruthGossipStones
 //                        (randomizer)         a stone gives one extra hint                MergeShip.TruthExtraHint
+//   Bunny Hood           OoT's En_Encount1    no Stalchildren in Hyrule Field at night    MergeShip.BunnyHoodStalchildren
 //
 // The dialogue is MM's English text (mm.o2r text/message_data_static), shown through SoH's custom message system
 // under the text ids below (MergeShipMaskMessages.cpp builds them).
@@ -49,6 +50,8 @@ s32 MergeShip_ReadsGossipStones(struct PlayState* play);
 // pays as for Ocarina of Time's, once (gMergeShipSave.guardSawMMKeaton), and Link keeps it (the user: "Make sure he
 // doesnt actually lose keaton"). It is not the Happy Mask Shop's mask, so the shop's sequence (the guard's flags, SOLD
 // OUT) is left as it was: a Keaton Mask borrowed from the shop still sells to him.
+// BUG-0174: MM's Bunny Hood keeps Hyrule Field's Stalchildren away, as Hyrule's does (En_Encount1).
+s32 MergeShip_MMBunnyHoodWorn(struct PlayState* play);
 s32 MergeShip_GuardWantsMMKeaton(struct PlayState* play);
 void MergeShip_GuardTakesMMKeaton(void);
 

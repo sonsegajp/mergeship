@@ -228,7 +228,7 @@ extern "C" s32 MergeShip_Singleplayer_MoonKeepsFierceDeity(void) {
 }
 
 extern "C" const char* MergeShip_Singleplayer_CUpLabel(void) {
-    static const char kNaviLabel[] = "__OTR__oot/textures/parameter_static/gNaviCUpENGTex";
+    alignas(2) static const char kNaviLabel[] = "__OTR__oot/textures/parameter_static/gNaviCUpENGTex";
     return MergeShip_Singleplayer_Active() ? kNaviLabel : nullptr;
 }
 

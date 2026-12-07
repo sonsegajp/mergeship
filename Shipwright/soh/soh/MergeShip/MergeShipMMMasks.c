@@ -11,6 +11,7 @@
 #include "global.h"
 #include "soh/MergeShip/MergeShipForms.h"
 #include "soh/MergeShip/MergeShipMMMasks.h"
+#include "soh/MergeShip/MergeShipSohFd.h" // MergeShip2 (BUG-0173): a mask worn over a form
 #include "soh/MergeShip/MergeShipMMAudio.h"
 #include "soh/MergeShip/MergeShipTransformFx.h" // MergeShip_PlayMMSfxActor / MergeShip_PlayMMSfxCentered
 #include "soh/MergeShip/MergeShipMMSfx.h"
@@ -89,6 +90,24 @@ u8 MergeShip_MMMasks_ItemOfMask(u8 currentMask) {
     return ITEM_MM_MASK_TRUTH + (PLAYER_MASK_TO_MM_MASK(currentMask) - MM_MASK_TRUTH);
 }
 
+extern PlayState* gPlayState;
+void MergeShipTest_Log(const char* fmt, ...); // MergeShipTest.cpp (no-op outside the harness)
+
+// The MM mask (MM_MASK_*) the player wears: a human's currentMask, or -- MergeShip2 (BUG-0173) -- one worn over a form
+// with "Forms Wear Trade Masks" (the form's currentMask is its own transformation mask). MERGESHIP_WEARS_MM_MASK.
+u8 MergeShip_WornMMMask(Player* player) {
+    if (player == NULL) {
+        return MM_MASK_NONE;
+    }
+    if (MERGESHIP_FORM_IS_MM(player->mergeShipForm)) {
+        if ((gPlayState == NULL) || (player != GET_PLAYER(gPlayState))) {
+            return MM_MASK_NONE; // (the mask over a form is the local player's)
+        }
+        return PLAYER_MASK_TO_MM_MASK(MergeShip_SohFd_FormTradeMask());
+    }
+    return PLAYER_MASK_TO_MM_MASK(player->currentMask);
+}
+
 // MM Math_Atan2S_XY(x, y) = MM Math_Atan2S(y, x). OoT's Math_Atan2S has MM's body with its parameters named the
 // other way round (OoT Math_Atan2S(a, b) == MM Math_Atan2S(b, a)), so MM's Math_Atan2S_XY(x, y) is OoT's
 // Math_Atan2S(x, y). (MM's extra y == 0 / x == 0 cases give the same angles.)
@@ -111,8 +130,24 @@ void MergeShip_MMMasks_Use(PlayState* play, Player* player, s32 itemAction) {
 
     (void)play;
     // MM gPlayerFormItemRestrictions: these masks are the human's (their buttons are greyed out for a form).
+    // MergeShip2 (BUG-0173): with soh_fd's "Forms Wear Trade Masks" a form wears them over itself, as it wears Hyrule's
+    // (MergeShip_SohFd_FormUseTradeMask) -- all but the Giant's Mask, which changes the body as a transformation does.
     if (MERGESHIP_FORM_IS_MM(player->mergeShipForm)) {
-        MergeShip_PlayMMSfxCentered(MM_NA_SE_SY_ERROR);
+        u8 overForm = MergeShip_SohFd_FormTradeMask();
+
+        if (!MergeShip_SohFd_FormsWearTradeMasks() || (maskId == PLAYER_MASK_MM_REGULAR(MM_MASK_GIANT)) ||
+            ((maskId != overForm) && !CVarGetInteger(CVAR_ENHANCEMENT("MergeShip.MMMasks"), 1))) {
+            MergeShip_PlayMMSfxCentered(MM_NA_SE_SY_ERROR);
+            return;
+        }
+        if (maskId == overForm) {
+            MergeShip_SohFd_SetFormTradeMask(PLAYER_MASK_NONE);
+            MergeShip_PlayMMSfxActor(&player->actor, MM_NA_SE_PL_TAKE_OUT_SHIELD);
+        } else {
+            MergeShip_SohFd_SetFormTradeMask(maskId);
+            MergeShip_PlayMMSfxActor(&player->actor, MM_NA_SE_PL_CHANGE_ARMS);
+        }
+        player->stateFlags2 |= PLAYER_STATE2_FOOTSTEP;
         return;
     }
 
@@ -632,8 +667,61 @@ static float MergeShip_MaskFitCVar(const char* name, float defaultValue) {
     return CVarGetFloat(name, defaultValue);
 }
 
+// MergeShip2 (BUG-0173): the masks worn over a form, placed on its head (tools/gen_form_mask_fit.py).
+#include "soh/MergeShip/MergeShipFormMaskFit.inc"
+
+// A form's fit with its live-tuning CVars, gMergeShip.MaskFit.<Deku|Goron|Zora|FD>.<n>.<X|Y|Z|S> (n: MM's mask, or
+// 100 + Hyrule's). False when `form` is not one of the four.
+static s32 MergeShip_FormFit(u8 form, s32 n, const MsMaskFit* table, MsMaskFit* out) {
+    static const char* kNames[4] = { "Deku", "Goron", "Zora", "FD" };
+    char cvar[64];
+    f32 scale;
+
+    if (!MERGESHIP_FORM_IS_MM(form)) {
+        return false;
+    }
+    *out = *table;
+    snprintf(cvar, sizeof(cvar), "gMergeShip.MaskFit.%s.%d.X", kNames[form - PLAYER_FORM_DEKU], n);
+    out->x = CVarGetFloat(cvar, out->x);
+    snprintf(cvar, sizeof(cvar), "gMergeShip.MaskFit.%s.%d.Y", kNames[form - PLAYER_FORM_DEKU], n);
+    out->y = CVarGetFloat(cvar, out->y);
+    snprintf(cvar, sizeof(cvar), "gMergeShip.MaskFit.%s.%d.Z", kNames[form - PLAYER_FORM_DEKU], n);
+    out->z = CVarGetFloat(cvar, out->z);
+    snprintf(cvar, sizeof(cvar), "gMergeShip.MaskFit.%s.%d.S", kNames[form - PLAYER_FORM_DEKU], n);
+    scale = CVarGetFloat(cvar, 1.0f); // (a factor on the table's scale)
+    out->sx *= scale;
+    out->sy *= scale;
+    out->sz *= scale;
+    return true;
+}
+
+// Hyrule's mask `mask` (PLAYER_MASK_KEATON .. PLAYER_MASK_TRUTH) over form `form`: x, y, z, sx, sy, sz, pitch.
+s32 MergeShip_FormHyruleMaskFit(u8 form, u8 mask, f32 out[7]) {
+    MsMaskFit fit;
+
+    if (!MERGESHIP_FORM_IS_MM(form) || (mask == PLAYER_MASK_NONE) || (mask >= PLAYER_MASK_MAX) ||
+        !MergeShip_FormFit(form, 100 + mask, &sFormHyruleMaskFit[form - PLAYER_FORM_DEKU][mask], &fit)) {
+        return false;
+    }
+    out[0] = fit.x;
+    out[1] = fit.y;
+    out[2] = fit.z;
+    out[3] = fit.sx;
+    out[4] = fit.sy;
+    out[5] = fit.sz;
+    out[6] = fit.pitch;
+    return true;
+}
+
 // The fit of MM mask `mmMask` on this player's head, or NULL for MM's child (the head the masks were made for).
 static const MsMaskFit* MergeShip_MaskFitFor(Player* player, u8 mmMask, MsMaskFit* out) {
+    // BUG-0173: one worn over a form (the form's own head)
+    if (MERGESHIP_FORM_IS_MM(player->mergeShipForm) && (mmMask > MM_MASK_NONE) && (mmMask < MM_MASK_MAX)) {
+        return MergeShip_FormFit(player->mergeShipForm, mmMask,
+                                 &sFormMMMaskFit[player->mergeShipForm - PLAYER_FORM_DEKU][mmMask], out)
+                   ? out
+                   : NULL;
+    }
     if (player->mergeShipForm == PLAYER_FORM_ADULT) {
         *out = MsMaskFit_Adult(mmMask, MergeShip_MaskFitCVar);
         return out;
@@ -662,14 +750,21 @@ static Mtx* sHeadMtxList = NULL;
 // torso), and they reload the head's matrix from the skeleton's matrix list (`G_MTX 0x0D0001C0`, entry 7), whose
 // order is MM's, not necessarily that of Ocarina of Time's skeletons.
 void MergeShip_MMMasks_DrawOnHead(PlayState* play, Player* player) {
-    u8 mmMask = PLAYER_MASK_TO_MM_MASK(player->currentMask);
+    u8 mmMask = MergeShip_WornMMMask(player); // (BUG-0173: also one worn over a form)
     MsMaskFit fitStorage;
     const MsMaskFit* fit;
     s32 i;
 
     sHeadMtx = NULL;
-    if ((mmMask == MM_MASK_NONE) || MERGESHIP_FORM_IS_MM(player->mergeShipForm) || !MergeShip_IsMajorasMaskMounted()) {
+    if ((mmMask == MM_MASK_NONE) || !MergeShip_IsMajorasMaskMounted()) {
         return;
+    }
+    if (MERGESHIP_FORM_IS_MM(player->mergeShipForm)) {
+        static u8 sLoggedOverForm = MM_MASK_NONE;
+        if (sLoggedOverForm != mmMask) {
+            sLoggedOverForm = mmMask;
+            MergeShipTest_Log("MMMASK over form %d: mask %d drawn from the head", player->mergeShipForm, mmMask);
+        }
     }
 
     fit = MergeShip_MaskFitFor(player, mmMask, &fitStorage);
@@ -707,7 +802,7 @@ void MergeShip_MMMasks_DrawOnHead(PlayState* play, Player* player) {
 }
 
 void MergeShip_MMMasks_DrawAfterSkeleton(PlayState* play, Player* player) {
-    u8 mmMask = PLAYER_MASK_TO_MM_MASK(player->currentMask);
+    u8 mmMask = MergeShip_WornMMMask(player); // (BUG-0173: also one worn over a form)
 
     // MM Player_Draw: play->actorCtx.flags &= ~ACTORCTX_FLAG_3 once the player is drawn. The Great Fairy's Mask's
     // hair read it during the skeleton (MergeShip_MMMasks_DrawOnHead); stray fairies and their holders raise it again
@@ -717,7 +812,7 @@ void MergeShip_MMMasks_DrawAfterSkeleton(PlayState* play, Player* player) {
     if (sHeadMtx == NULL) {
         return;
     }
-    if ((mmMask == MM_MASK_NONE) || MERGESHIP_FORM_IS_MM(player->mergeShipForm)) {
+    if (mmMask == MM_MASK_NONE) {
         sHeadMtx = NULL;
         return;
     }

@@ -3,6 +3,7 @@
 #include "overlays/actors/ovl_En_Tite/z_en_tite.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/MergeShip/MergeShipStoneMask.h"
+#include "soh/MergeShip/MergeShipMaskReactions.h"
 #include <libultraship/bridge/consolevariablebridge.h>
 
 #define FLAGS (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_LOCK_ON_DISABLED)
@@ -239,7 +240,7 @@ void EnEncount1_SpawnStalchildOrWolfos(EnEncount1* this, PlayState* play) {
             this->outOfRangeTimer++;
             return;
         }
-    } else if (IS_DAY || (Player_GetMask(play) == PLAYER_MASK_BUNNY)) {
+    } else if (IS_DAY || (Player_GetMask(play) == PLAYER_MASK_BUNNY) || MergeShip_MMBunnyHoodWorn(play)) { // MergeShip2 (BUG-0174)
         this->killCount = 0;
         return;
     }

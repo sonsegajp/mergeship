@@ -2332,7 +2332,7 @@ void Player_PlayVoiceSfx(Player* this, u16 sfxId) {
         return;
     }
     // MergeShip2: MM Player_AnimSfx_PlayVoice (the child: MM's human voice; the Mask of Scents: its own voice)
-    if (MERGESHIP_PLAYER_SOUNDS_MM(this) ||MERGESHIP_WEARS_MM_MASK(this, MM_MASK_SCENTS)) {
+    if (MERGESHIP_PLAYER_SOUNDS_MM(this) ||MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_SCENTS)) {
         MergeShip_PlayOoTVoiceSfxAsMM(this, sfxId);
         return;
     }
@@ -4727,7 +4727,7 @@ void Player_UpdateZTargeting(Player* this, PlayState* play) {
 
                 // MergeShip2: MM Player_UpdateZTargeting -- `(this->currentMask != PLAYER_MASK_GIANT) &&`: the Giant's
                 // Mask never locks on.
-                if (!MERGESHIP_WEARS_MM_MASK(this, MM_MASK_GIANT) && (nextLockOnActor != NULL) &&
+                if (!MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_GIANT) && (nextLockOnActor != NULL) &&
                     !(nextLockOnActor->flags & ACTOR_FLAG_LOCK_ON_DISABLED)) {
 
                     // Navi hovers over the current lock-on actor, so `nextLockOnActor` and `focusActor`
@@ -5457,7 +5457,7 @@ s32 func_80837B18_modified(PlayState* play, Player* this, s32 damage, u8 modifie
     }
 
     // MergeShip2: MM func_808339D4 -- `if (this->currentMask == PLAYER_MASK_GIANT) damage >>= 2`.
-    if (MERGESHIP_WEARS_MM_MASK(this, MM_MASK_GIANT)) {
+    if (MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_GIANT)) {
         modifiedDamage >>= 2;
     }
 
@@ -5848,7 +5848,7 @@ s32 func_808382DC(Player* this, PlayState* play) {
                     sp4C = PLAYER_HIT_RESPONSE_ELECTRIFIED;
                 } else if (((this->actor.colChkInfo.acHitEffect == HIT_SPECIAL_EFFECT_KNOCKBACK) &&
                             // MergeShip2: MM func_80834600 -- the Giant's Mask is not knocked away
-                            !MERGESHIP_WEARS_MM_MASK(this, MM_MASK_GIANT)) ||
+                            !MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_GIANT)) ||
                            (this->stateFlags3 & PLAYER_STATE3_1000)) { // MergeShip2: MM -- a curled Goron is knocked away
                     sp4C = PLAYER_HIT_RESPONSE_KNOCKBACK_LARGE;
                 } else {
@@ -13722,12 +13722,19 @@ static void MergeShip_Sprint_Update(Player* this, PlayState* play, Input* input)
                   CHECK_BTN_ALL(input->cur.button, BTN_A), ((sx * sx) + (sy * sy)) > (25.0f * 25.0f));
 }
 
+// MergeShip2: set by the Zelda Engine mod (ZeControls.inc: item/mask rows, Z-target shield); NULL everywhere else
+void (*gMergeShipInputFilter)(PlayState* play) = NULL;
+
 void Player_Update(Actor* thisx, PlayState* play) {
     static Vec3f sDogSpawnPos;
     Player* this = (Player*)thisx;
     s32 dogParams;
     s32 pad;
     Input input;
+
+    if (gMergeShipInputFilter != NULL) {
+        gMergeShipInputFilter(play); // may change play->state.input[0] before the player reads it
+    }
 
     MergeShip_Ganondorf_PlayerUpdate(play, this); // MergeShip2: Ganondorf mode's cape (MergeShipGanondorf.h)
     MergeShip_Ganondorf_AxeLocomotion(this, play); // MergeShip2: Ganondorf mode -- the Iron Knuckle's walk, his axe out

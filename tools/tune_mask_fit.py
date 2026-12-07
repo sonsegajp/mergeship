@@ -27,6 +27,28 @@ import render_mask_grid as rg  # noqa: E402
 
 RES = 160
 HEAD_SCALE = 1.10
+
+# The transformed forms' heads (mm.o2r), each in its own head limb's space as the form's skeleton draws it.
+FORM_HEADS = {
+    "deku": "mm/objects/object_link_nuts/gLinkDekuHeadDL",
+    "goron": "mm/objects/object_link_goron/gLinkGoronHeadDL",
+    "zora": "mm/objects/object_link_zora/gLinkZoraHeadDL",
+    "fd": "mm/objects/object_link_boy/gLinkFierceDeityHeadDL",
+}
+
+
+def head_box_fit(young, target):
+    """young Link's head box mapped onto another head's: per axis, the target's extent over young Link's, and the
+    offset that puts the box's centre on the target's (MaskFit.h's translate-then-scale, pitch 0)."""
+    yp = np.concatenate([t.p for t in young])
+    tp = np.concatenate([t.p for t in target])
+    s = (tp.max(0) - tp.min(0)) / np.maximum(yp.max(0) - yp.min(0), 1e-3)
+    # one scale for all three axes (the height's and the width's mean): a form's box takes in its leaves, fins or ears,
+    # and a mask stretched to it on one axis looked smeared
+    k = float(np.sqrt(s[1] * s[2]))
+    s = np.array([k, k, k])
+    c = (tp.max(0) + tp.min(0)) / 2 - s * (yp.max(0) + yp.min(0)) / 2
+    return (float(c[0]), float(c[1]), float(c[2]), float(s[0]), float(s[1]), float(s[2]), 0.0)
 VIEWS = [("front", 0), ("3/4", 35), ("side", 90), ("back", 180), ("top", None)]
 
 
@@ -114,17 +136,31 @@ def main():
     ap.add_argument("--out", help="tuned fits as JSON (render_mask_grid.py --fit)")
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--masks")
+    # MergeShip2 (BUG-0173): a form's head instead of the adult's -- MM's masks worn over a transformed form with
+    # "Forms Wear Trade Masks". Each mask starts from young Link's head box mapped onto the form's (head_box_fit) and is
+    # tuned the same way.
+    ap.add_argument("--target", default="adult", choices=["adult"] + sorted(FORM_HEADS))
     args = ap.parse_args()
 
     mm = rg.Archive(args.mm_o2r)
     oot = rg.Archive(args.oot_o2r)
     fits = rg.read_fits(args.header)
-    adult_head = rg.run_dl(oot, "objects/object_link_boy/gLinkAdultHeadNearDL",
-                           {8: "objects/object_link_boy/gLinkAdultEyesOpenTex",
-                            9: "objects/object_link_boy/gLinkAdultMouth1Tex"}, [])
     young_head = rg.run_dl(mm, "mm/objects/object_link_child/gLinkHumanHeadDL",
                            {8: "mm/objects/object_link_child/gLinkHumanEyesOpenTex",
                             9: "mm/objects/object_link_child/gLinkHumanMouthClosedTex"}, [])
+    if args.target == "adult":
+        adult_head = rg.run_dl(oot, "objects/object_link_boy/gLinkAdultHeadNearDL",
+                               {8: "objects/object_link_boy/gLinkAdultEyesOpenTex",
+                                9: "objects/object_link_boy/gLinkAdultMouth1Tex"}, [])
+    else:
+        adult_head = rg.run_dl(mm, FORM_HEADS[args.target], {}, [])
+        box = head_box_fit(young_head, adult_head)
+        print(f"{args.target}: head box fit x{box[0]:.0f} y{box[1]:.0f} z{box[2]:.0f} "
+              f"s{box[3]:.3f}/{box[4]:.3f}/{box[5]:.3f}")
+        fits = {0: box}
+
+    # the gap target's scale: the adult's measured 1.1, a form's head box (its mean stretch)
+    head_scale = HEAD_SCALE if args.target == "adult" else float(np.mean(fits[0][3:6]))
 
     def center_of(tris):
         pts = np.concatenate([t.p for t in tris])
@@ -148,7 +184,7 @@ def main():
         # The stand-off young Link has, scaled to the adult's head (about 1.1 times the young one): a mask stretched
         # further front to back stands out in front of the face (the user, 2026-10-01: "make sure no mask is too far
         # forward").
-        tgap = None if ygap is None else ygap * HEAD_SCALE
+        tgap = None if ygap is None else ygap * head_scale
         s0, c0, g0 = score(adult, mask, tuple(base), yclips, tgap)
         line = (f"{n:2d} {title:22s} young clip {['%.2f' % c for c in yclips]} gap {ygap if ygap is None else round(ygap)}"
                 f" | adult clip {['%.2f' % c for c in c0]} gap {g0 if g0 is None else round(g0)} score {s0:.2f}")

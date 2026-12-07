@@ -20,9 +20,16 @@
 #include <string>
 #include <vector>
 
+#include <map>
+#include <set>
+
+#include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <ship/Context.h>
+#include <ship/config/Config.h>
 #include <ship/config/ConsoleVariable.h>
+#include <ship/controller/controldeck/ControlDeck.h>
+#include <ship/controller/controldevice/controller/Controller.h>
 #include <ship/window/Window.h>
 #include <libultraship/bridge/consolevariablebridge.h>
 
@@ -199,10 +206,130 @@ bool ShareOn(Ship::ConsoleVariable* sohCvars) {
     return sohCvars->GetInteger(MS_CVAR_SHARE_SETTINGS, 1) != 0;
 }
 
+// ---- Controller bindings (BUG-0172) ----------------------------------------------------------------------------------
+// One ControlDeck serves both games (SoH, first to start, builds it), but libultraship's controller code loads and saves
+// its bindings through the *active* game's CVars. A binding changed while Termina was active went into
+// 2ship2harkinian.json, and the next start built the deck from shipofharkinian.json without it ("every time i close my
+// game i have to rebind my alt buttons"); 2Ship's own osContInit -> ControlDeck::Init also found no controller config of
+// its own and added the default bindings on top. The whole CVar block below is now kept the same in both games: SoH ->
+// 2Ship at 2Ship's start (the deck then reloads from it, dropping those defaults) and on every resume; 2Ship -> SoH on
+// suspend and when the game closes in Termina. Done key by key with Set/ClearVariable, never ConsoleVariable::Load, which
+// would free every CVar while code still holds them.
+constexpr const char* kControllersPrefix = "gControllers";
+
+// The block's leaves as CVar names -> JSON values, the way ConsoleVariable::LoadFromPath reads them (RGBA/RGB objects
+// are one colour CVar).
+void ControllerLeaves(const std::string& name, const nlohmann::json& value, std::map<std::string, nlohmann::json>& out) {
+    if (value.is_object()) {
+        if (value.contains("Type") && value["Type"].is_string() &&
+            ((value["Type"].get<std::string>() == "RGBA") || (value["Type"].get<std::string>() == "RGB"))) {
+            out[name] = value;
+            return;
+        }
+        for (const auto& item : value.items()) {
+            ControllerLeaves(name + "." + item.key(), item.value(), out);
+        }
+    } else if (!value.is_array() && !value.is_null()) {
+        out[name] = value;
+    }
+}
+
+// A context's controller block as saved in its config, after saving its CVars (ConsoleVariable::Save writes into the
+// *active* context's config, so the context is made active for it).
+std::map<std::string, nlohmann::json> ControllerBlock(Ship::Context* context) {
+    std::map<std::string, nlohmann::json> leaves;
+    Ship::Context::SetActiveInstance(context);
+    context->GetConsoleVariables()->Save();
+    nlohmann::json all = context->GetConfig()->GetNestedJson();
+    if (all.contains("CVars") && all["CVars"].is_object() && all["CVars"].contains(kControllersPrefix)) {
+        ControllerLeaves(kControllersPrefix, all["CVars"][kControllersPrefix], leaves);
+    }
+    return leaves;
+}
+
+void SetLeaf(Ship::ConsoleVariable* cvars, const std::string& name, const nlohmann::json& v) {
+    if (v.is_object()) {
+        const bool rgba = v["Type"].get<std::string>() == "RGBA";
+        Color_RGBA8 c = {};
+        c.r = v.value("R", (uint8_t)0);
+        c.g = v.value("G", (uint8_t)0);
+        c.b = v.value("B", (uint8_t)0);
+        c.a = v.value("A", (uint8_t)255);
+        if (rgba) {
+            cvars->SetColor(name.c_str(), c);
+        } else {
+            cvars->SetColor24(name.c_str(), Color_RGB8{ c.r, c.g, c.b });
+        }
+    } else if (v.is_string()) {
+        cvars->SetString(name.c_str(), v.get<std::string>().c_str());
+    } else if (v.is_boolean()) {
+        cvars->SetInteger(name.c_str(), v.get<bool>() ? 1 : 0);
+    } else if (v.is_number_float()) {
+        cvars->SetFloat(name.c_str(), v.get<float>());
+    } else if (v.is_number()) {
+        cvars->SetInteger(name.c_str(), v.get<int32_t>());
+    }
+}
+
+// from's controller block -> to's CVars (and to's config file). Returns how many CVars were set or cleared.
+int CopyControllers(Ship::Context* from, Ship::Context* to) {
+    Ship::Context* active = Ship::Context::GetRawInstance();
+    const std::map<std::string, nlohmann::json> source = ControllerBlock(from);
+    int changed = 0;
+    if (!source.empty()) { // (nothing saved yet: leave the other game's bindings alone)
+        const std::map<std::string, nlohmann::json> target = ControllerBlock(to); // (to is active from here)
+        Ship::ConsoleVariable* cvars = to->GetConsoleVariables().get();
+        for (const auto& [name, value] : target) {
+            if (!source.contains(name)) {
+                cvars->ClearVariable(name.c_str());
+                changed++;
+            }
+        }
+        for (const auto& [name, value] : source) {
+            const auto it = target.find(name);
+            if ((it == target.end()) || (it->second != value)) {
+                SetLeaf(cvars, name, value);
+                changed++;
+            }
+        }
+        if (changed > 0) {
+            cvars->Save();
+        }
+    }
+    Ship::Context::SetActiveInstance(active);
+    return changed;
+}
+
 } // namespace
 
 void MergeShipSettings_SetServices(const MsHostServices* services) {
     sHost = services;
+}
+
+int MergeShipSettings_Controllers(bool toSoh, const char* why) {
+    Ship::Context* soh = SohContext();
+    Ship::Context* ship = Ship::Context::GetRawInstance();
+    if ((soh == nullptr) || (ship == nullptr) || (soh == ship) || (soh->GetConsoleVariables() == nullptr) ||
+        (ship->GetConsoleVariables() == nullptr) || (soh->GetConfig() == nullptr) || (ship->GetConfig() == nullptr)) {
+        return 0;
+    }
+    const int changed = toSoh ? CopyControllers(ship, soh) : CopyControllers(soh, ship);
+    // At 2Ship's start the shared deck reloads from the copied block, which undoes the defaults 2Ship's own
+    // ControlDeck::Init added on top of SoH's bindings (it found no controller config in 2Ship's CVars).
+    if (!toSoh && (std::strcmp(why, "start") == 0) && (ship->GetControlDeck() != nullptr)) {
+        for (uint8_t port = 0; port < 4; port++) {
+            auto controller = ship->GetControlDeck()->GetControllerByPort(port);
+            if ((controller != nullptr) && controller->HasConfig()) {
+                controller->ReloadAllMappingsFromConfig();
+            }
+        }
+    }
+    MergeShipHostTest_Log("CONTROLLERS %s: %s, %d CVars", why, toSoh ? "2Ship -> SoH" : "SoH -> 2Ship", changed);
+    if (changed > 0) {
+        SPDLOG_INFO("MergeShip2: controller bindings {} ({}): {} CVars", toSoh ? "2Ship -> SoH" : "SoH -> 2Ship", why,
+                    changed);
+    }
+    return changed;
 }
 
 bool MergeShipSettings_Active() {
@@ -391,6 +518,11 @@ int MergeShipSettings_Pull(const char* why) {
     return 0;
 }
 int MergeShipSettings_PushBack() {
+    return 0;
+}
+int MergeShipSettings_Controllers(bool toSoh, const char* why) {
+    (void)toSoh;
+    (void)why;
     return 0;
 }
 bool MergeShipSettings_Active() {

@@ -3,6 +3,7 @@
 
 #include "soh/MergeShip/MergeShipSingleplayer.h"
 #include "global.h"
+#include "align_asset_macro.h" // ALIGN_ASSET: asset names at even addresses (32-bit Android)
 #include "soh/MergeShip/MergeShipAdultMask.h"
 #include "soh/MergeShip/MergeShipForms.h"
 #include "soh/MergeShip/MergeShipTransformFx.h" // R_PLAY_FILL_SCREEN_*
@@ -14,18 +15,18 @@ void MergeShipTest_Log(const char* fmt, ...);
 s32 MergeShip_AdultMask_ArtMounted(void);
 s32 MergeShip_AdultMask_ChildMounted(void);
 
-static const char sAdultMaskDL[] = "__OTR__mergeship/adultmask/gAdultMaskDL";
-static const char sAdultMaskScreamDL[] = "__OTR__mergeship/adultmask/gAdultMaskScreamDL";
-static const char sAdultMaskNameTex[] = "__OTR__mergeship/adultmask/gAdultMaskNameENGTex";
-static const char sAdultMaskIconTex[] = "__OTR__mergeship/adultmask/gAdultMaskIconTex";
-static const char sChildMaskDL[] = "__OTR__mergeship/adultmask/gChildMaskDL";
-static const char sChildMaskScreamDL[] = "__OTR__mergeship/adultmask/gChildMaskScreamDL";
-static const char sChildMaskNameTex[] = "__OTR__mergeship/adultmask/gChildMaskNameENGTex";
-static const char sChildMaskIconTex[] = "__OTR__mergeship/adultmask/gChildMaskIconTex";
+static const ALIGN_ASSET(2) char sAdultMaskDL[] = "__OTR__mergeship/adultmask/gAdultMaskDL";
+static const ALIGN_ASSET(2) char sAdultMaskScreamDL[] = "__OTR__mergeship/adultmask/gAdultMaskScreamDL";
+static const ALIGN_ASSET(2) char sAdultMaskNameTex[] = "__OTR__mergeship/adultmask/gAdultMaskNameENGTex";
+static const ALIGN_ASSET(2) char sAdultMaskIconTex[] = "__OTR__mergeship/adultmask/gAdultMaskIconTex";
+static const ALIGN_ASSET(2) char sChildMaskDL[] = "__OTR__mergeship/adultmask/gChildMaskDL";
+static const ALIGN_ASSET(2) char sChildMaskScreamDL[] = "__OTR__mergeship/adultmask/gChildMaskScreamDL";
+static const ALIGN_ASSET(2) char sChildMaskNameTex[] = "__OTR__mergeship/adultmask/gChildMaskNameENGTex";
+static const ALIGN_ASSET(2) char sChildMaskIconTex[] = "__OTR__mergeship/adultmask/gChildMaskIconTex";
 // The Fierce Deity's Mask the Adult Mask is made from (z_player_lib.c sMMTransformationMaskDLs[0] and [4]): drawn in
 // its place when its own art is not mounted (MergeShip_AdultMask_DL).
-static const char sFierceDeityMaskDL[] = "__OTR__mm/objects/gameplay_keep/gFierceDeityMaskDL";
-static const char sFierceDeityMaskScreamDL[] = "__OTR__mm/objects/object_mask_boy/object_mask_boy_DL_000900";
+static const ALIGN_ASSET(2) char sFierceDeityMaskDL[] = "__OTR__mm/objects/gameplay_keep/gFierceDeityMaskDL";
+static const ALIGN_ASSET(2) char sFierceDeityMaskScreamDL[] = "__OTR__mm/objects/object_mask_boy/object_mask_boy_DL_000900";
 
 // The mask holds Link at the other age: gMergeShipSave.adultMaskTimelineAge names the timeline's age while he is not
 // it. He is back at it by any way at all (the mask, the Master Sword's time travel): nothing is kept any more.

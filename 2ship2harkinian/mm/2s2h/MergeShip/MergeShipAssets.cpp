@@ -43,13 +43,17 @@ void MergeShip_MountOcarinaAssets(const std::shared_ptr<Ship::ArchiveManager>& m
     SPDLOG_INFO("MergeShip: no oot.o2r, oot-mq.o2r or oot-assets.o2r found; Ocarina assets unavailable");
 }
 
+// The loads here are exact (no alt/ lookup): this runs before the mods folder is mounted (BenPort.cpp), and a failed
+// alt/ lookup is cached by the resource manager -- with "Enable Mods" on, alt/oot/objects/object_link_boy/gLinkAdultSkel
+// stayed "not found" after MM Adult Link.o2r was mounted, and the adult was built on the stock skeleton dressed in the
+// mod's hands and eyes: the black face of BUG-0169/0170 (until the mods were switched off and on again).
 void MergeShip_VerifyOcarinaAssets() {
     if (!sOcarinaMounted) return;
     auto resources = Ship::Context::GetRawInstance()->GetResourceManager();
     size_t loaded = 0;
     for (const char* path : { "oot/objects/object_link_boy/gLinkAdultSkel",
                              "oot/objects/object_link_child/gLinkChildSkel" }) {
-        auto skeleton = std::dynamic_pointer_cast<SOH::Skeleton>(resources->LoadResource(path));
+        auto skeleton = std::dynamic_pointer_cast<SOH::Skeleton>(resources->LoadResource(path, true));
         bool valid = skeleton && skeleton->limbCount > 0 &&
                      skeleton->skeletonHeaderSegments.size() == skeleton->limbCount;
         if (valid) {
@@ -60,7 +64,7 @@ void MergeShip_VerifyOcarinaAssets() {
     }
     SPDLOG_INFO("MergeShip: {} of 2 OoT player skeletons and their limbs loaded in MM", loaded);
     auto path = std::dynamic_pointer_cast<SOH::PathMM>(resources->LoadResource(
-        "oot/scenes/nonmq/HAKAdanCH_scene/HAKAdanCH_scenePathwayList_000200"));
+        "oot/scenes/nonmq/HAKAdanCH_scene/HAKAdanCH_scenePathwayList_000200", true));
     if (path && path->paths.size() == 1 && path->paths[0].size() == 5 &&
         path->paths[0][0].x == 640 && path->paths[0][0].y == 50 && path->paths[0][0].z == -20 &&
         path->pathData[0].additionalPathIndex == 0xFF && path->pathData[0].customValue == 0) {
@@ -77,7 +81,7 @@ void MergeShip_VerifyOcarinaAssets() {
     };
     size_t parsed = 0;
     for (const char* path : probes) {
-        auto resource = resources->LoadResource(path);
+        auto resource = resources->LoadResource(path, true);
         if (resource && resource->GetRawPointer()) ++parsed;
         else SPDLOG_ERROR("MergeShip: foreign OoT resource failed to parse: {}", path);
     }

@@ -25,13 +25,12 @@
 //     after "Slow the current flow of time?" / "Return the flow of time to normal?". Here the offset scales Ocarina
 //     of Time's day clock the same way (MergeShip_Songs_TimeStep). In a scene where time stands still (Ocarina of
 //     Time's timeIncrement 0, MM's R_TIME_SPEED 0): "But nothing happened..." as MM.
-//   Song of Double Time: MM skips to the next 6:00 or 18:00 after "Proceed to the ... Day?". Hyrule has no three
-//     days, so MM's day number is Ocarina of Time's day count modulo three (day 1..3), which picks MM's prompt; on
-//     "the Night of the Final Day" MM refuses ("You cannot proceed any further through time..."). Where Ocarina of
-//     Time's clock runs, the skip is Ocarina of Time's own fast-forward (the Sun's Song's gTimeSpeed 400) up to
-//     6:00 / 18:00; where it stands still the clock is set, as MM sets it. MM's En_Test6 clock cutscene is not
-//     ported. Where Ocarina of Time forbids the Sun's Song (restrictions.sunsSong == 3) both time songs give MM's
-//     restricted answer 0x1B95.
+//   Song of Double Time: MM skips to the next 6:00 or 18:00 after "Proceed to the ... Day?" and reloads the scene.
+//     Hyrule has no three days (BUG-0175, the reporter: "should not control mm time while in oot, and in oot should
+//     essentially act like suns song, just reloading the area with the next time over"): no prompt and no "Night of
+//     the Final Day" refusal; Hyrule's clock goes to the next 6:00 (a new day) or 18:00 and the area reloads around
+//     Link. Termina's clock is never touched. MM's En_Test6 clock cutscene is not ported. Where Ocarina of Time
+//     forbids the Sun's Song (restrictions.sunsSong == 3) both time songs give MM's restricted answer 0x1B95.
 
 #include "global.h"
 #include <libultraship/bridge/consolevariablebridge.h>
@@ -315,8 +314,20 @@ static void MergeShip_Songs_Answer(PlayState* play, u16 textId) {
 }
 
 // MM CURRENT_DAY for Hyrule (see the top of the file).
-static s32 MergeShip_Songs_CurrentDay(void) {
-    return (gSaveContext.totalDays % 3) + 1;
+static void MergeShip_Songs_StartDoubleTime(PlayState* play);
+
+// BUG-0176: a song whose box this file closes itself (MergeShip_Songs_OnTextClosing returns before the end of
+// z_message_PAL.c's MSGMODE_TEXT_CLOSING) skips the step that brings the HUD back, and the HUD stayed hidden after the
+// Elegy of Emptiness. The same step as there.
+static void MergeShip_Songs_RestoreHud(PlayState* play) {
+    if ((play->csCtx.state == 0) && (play->activeCamera == CAM_ID_MAIN)) {
+        if ((gSaveContext.prevHudVisibilityMode == 0) || (gSaveContext.prevHudVisibilityMode == 1) ||
+            (gSaveContext.prevHudVisibilityMode == 2)) {
+            gSaveContext.prevHudVisibilityMode = 0x32;
+        }
+        gSaveContext.hudVisibilityMode = 0;
+        Interface_ChangeHudVisibilityMode(gSaveContext.prevHudVisibilityMode);
+    }
 }
 
 s32 MergeShip_Songs_OnTextClosing(PlayState* play) {
@@ -383,53 +394,51 @@ s32 MergeShip_Songs_OnTextClosing(PlayState* play) {
             }
             return true;
 
-        case MERGESHIP_SONG_DOUBLE_TIME: {
-            // MM D_801D045C (day -> night of that day) and D_801D0464 (night -> dawn of the next).
-            static const u16 sToNight[3] = { 0x1B91, 0x1B90, 0x1B8F };
-            static const u16 sToDawn[2] = { 0x1B92, 0x1B8E };
-            s32 day = MergeShip_Songs_CurrentDay();
-
+        case MERGESHIP_SONG_DOUBLE_TIME:
+            // MergeShip2 (BUG-0175): Hyrule has no three days, so here the song is a Sun's Song that skips as MM's
+            // does: straight to the next 6:00 or 18:00, the area reloaded around Link (MergeShip_Songs_StartDoubleTime).
+            // No "Proceed to the ... Day?" prompt and no refusal on "the Night of the Final Day": those are Termina's
+            // calendar, which a song played in Hyrule leaves alone.
             if (interfaceCtx->restrictions.sunsSong == 3) {
                 MergeShip_Songs_Answer(play, MERGESHIP_TEXT_NOTHING_HAPPENED);
-            } else if ((day == 3) && IS_NIGHT) {
-                MergeShip_Songs_Answer(play, MERGESHIP_TEXT_TIME_NO_FURTHER);
             } else {
-                u16 mmText = IS_NIGHT ? sToDawn[day - 1] : sToNight[day - 1];
-
-                Message_StartTextbox(play, MERGESHIP_TEXT_DOUBLE_TIME_BASE + (mmText - 0x1B8E), NULL);
-                play->msgCtx.ocarinaMode = MERGESHIP_OCARINA_MODE_PROCESS_DOUBLE_TIME;
+                MergeShip_Songs_StartDoubleTime(play);
             }
             return true;
-        }
 
         default:
             return false;
     }
 }
 
-// MM OCARINA_MODE_APPLY_DOUBLE_SOT: 6:00 after a night, 18:00 after a day.
+// MM OCARINA_MODE_APPLY_DOUBLE_SOT: 6:00 after a night, 18:00 after a day, and the scene reloaded (MM sets the time
+// and reloads the scene at the player's spot, RESPAWN_MODE_RETURN). Hyrule's clock only: Termina's is untouched.
 static void MergeShip_Songs_StartDoubleTime(PlayState* play) {
     sDoubleTimeToDawn = IS_NIGHT;
-    if (play->envCtx.timeIncrement != 0) {
-        // Ocarina of Time's own fast-forward (z_parameter.c, the Sun's Song: gTimeSpeed 400) until the hour.
-        sDoubleTimePrevSpeed = gTimeSpeed;
-        gTimeSpeed = 400;
-        sDoubleTimeActive = true;
-        play->msgCtx.ocarinaMode = MERGESHIP_OCARINA_MODE_PROCESS_DOUBLE_TIME; // the player waits (Update ends it)
+    // Dawn is a new day (Ocarina of Time counts days at dawn, z_kankyo.c / z_play.c).
+    if (sDoubleTimeToDawn) {
+        gSaveContext.totalDays++;
+        gSaveContext.bgsDayCount++;
+        gSaveContext.dayTime = CLOCK_TIME(6, 0);
     } else {
-        // The clock stands still here: set it, as MM sets gSaveContext.save.time. Dawn is a new day (Ocarina of
-        // Time counts days at dawn, z_kankyo.c / z_play.c).
-        if (sDoubleTimeToDawn) {
-            gSaveContext.totalDays++;
-            gSaveContext.bgsDayCount++;
-            gSaveContext.dayTime = CLOCK_TIME(6, 0);
-        } else {
-            gSaveContext.dayTime = CLOCK_TIME(18, 0);
-        }
-        gSaveContext.skyboxTime = gSaveContext.dayTime;
-        play->msgCtx.ocarinaMode = OCARINA_MODE_04;
+        gSaveContext.dayTime = CLOCK_TIME(18, 0);
     }
-    MergeShipTest_Log("MMSONG double time toDawn=%d flowing=%d", sDoubleTimeToDawn, play->envCtx.timeIncrement != 0);
+    gSaveContext.skyboxTime = gSaveContext.dayTime;
+    play->msgCtx.ocarinaMode = OCARINA_MODE_04;
+    MergeShip_Songs_RestoreHud(play); // (the box is closed here: BUG-0176)
+    // The area reloaded around Link, as a grotto's return reloads it (Play_SetupRespawnPoint, respawnFlag 2): its
+    // actors, sky and music come back at the new time. Fairy fountains and grottos keep no return point; there the
+    // clock is only set.
+    if ((play->sceneNum != SCENE_FAIRYS_FOUNTAIN) && (play->sceneNum != SCENE_GROTTOS)) {
+        Play_SetupRespawnPoint(play, RESPAWN_MODE_RETURN, 0xDFF);
+        gSaveContext.respawnFlag = 2;
+        play->nextEntranceIndex = gSaveContext.respawn[RESPAWN_MODE_RETURN].entranceIndex;
+        play->transitionTrigger = TRANS_TRIGGER_START;
+        play->transitionType = TRANS_TYPE_FADE_WHITE;
+        gSaveContext.nextTransitionType = TRANS_TYPE_FADE_WHITE;
+    }
+    MergeShipTest_Log("MMSONG double time toDawn=%d time=0x%04X days=%d", sDoubleTimeToDawn, gSaveContext.dayTime,
+                      gSaveContext.totalDays);
 }
 
 // MM Message_Update MSGMODE_TEXT_DONE, TEXTBOX_ENDTYPE_TWO_CHOICE with OCARINA_MODE_PROCESS_INVERTED_TIME /
@@ -532,9 +541,11 @@ void MergeShip_Songs_Update(PlayState* play) {
     if (sElegyFrames >= 0) {
         if (play->msgCtx.ocarinaMode != MERGESHIP_OCARINA_MODE_ELEGY) {
             sElegyFrames = -1;
+            MergeShip_Songs_RestoreHud(play); // (BUG-0176)
         } else if (sElegyFrames++ > 90) {
             play->msgCtx.ocarinaMode = OCARINA_MODE_04;
             sElegyFrames = -1;
+            MergeShip_Songs_RestoreHud(play); // BUG-0176: the HUD back once Link lets go of the ocarina
         } else if (sElegyFrames == 10) {
             MergeShip_Songs_ElegyShell(play);
         }

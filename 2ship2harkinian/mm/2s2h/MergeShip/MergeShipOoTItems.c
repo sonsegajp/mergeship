@@ -211,6 +211,8 @@ static s32 MergeShip_OoTItems_OwnBit(u8 item) {
     return -1;
 }
 
+static s32 MergeShip_OoTItems_HyruleExtra(u8 bit); // (below; clang wants it declared before Owns uses it)
+
 s32 MergeShip_OoTItems_Owns(u8 item) {
     s32 bit;
 

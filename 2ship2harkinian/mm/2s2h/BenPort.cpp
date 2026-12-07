@@ -319,7 +319,10 @@ void OTRGlobals::RunExtract(int argc, char* argv[]) {
     OSFatal();
 #endif
 
-    if (!std::filesystem::exists(installPath + "/assets")) {
+    // MergeShip2: the extractor's assets are needed only to make the archive; with a current one there (Android,
+    // where the player copies it over and nothing is extracted) the game starts without them.
+    const bool haveArchive = std::filesystem::exists(Ship::Context::LocateFileAcrossAppDirs("mm.o2r", appShortName));
+    if (!std::filesystem::exists(installPath + "/assets") && (!haveArchive || shouldRegen)) {
         BenGui::RegisterPopup("Extractor assets not found",
                               "No O2R files found. Missing 'assets/' folder needed to generate OTR file.\nPlease "
                               "re-extract them from the download or.\n\nExiting...",

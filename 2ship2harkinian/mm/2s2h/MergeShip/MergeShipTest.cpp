@@ -136,6 +136,7 @@ bool MergeShipTest_TerminaEquipCommand(const std::string& op, const std::vector<
 std::string MergeShipCine_Hud(bool off); // below: "hud off|on", shared with the door harness
 
 #include "MergeShipSingleplayer.h"
+#include "2s2h/Enhancements/Saving/SavingEnhancements.h" // "cansave"
 static s32 sTatlCallHold = 0;
 extern "C" s32 gMergeShipSfxProbe;
 
@@ -1314,6 +1315,17 @@ void Step() {
         } else if (c.op == "cvarf") {
             CVarSetFloat(arg(0).c_str(), (float)atof(arg(1).c_str()));
             Log("CVARF %s=%s", arg(0).c_str(), arg(1).c_str());
+        } else if (c.op == "cansave") {
+            // BUG-0178: 2Ship's "Pause Menu Save" condition (SavingEnhancements_CanSave), term by term.
+            Player* p = InPlay() ? GET_PLAYER(gPlayState) : nullptr;
+            Log("CANSAVE %d flash=%d fileNum=%d blockingCs=%d msgMode=%d scene=%d we08_01=%d we82_08=%d we90_20=%d "
+                "kickout=%d ei34=%d ei41=%d",
+                (int)SavingEnhancements_CanSave(), (int)gSaveContext.flashSaveAvailable, (int)gSaveContext.fileNum,
+                (p != nullptr) ? (int)Player_InBlockingCsMode(gPlayState, p) : -1,
+                InPlay() ? (int)gPlayState->msgCtx.msgMode : -1, InPlay() ? (int)gPlayState->sceneId : -1,
+                (int)CHECK_WEEKEVENTREG(WEEKEVENTREG_08_01), (int)CHECK_WEEKEVENTREG(WEEKEVENTREG_82_08),
+                (int)CHECK_WEEKEVENTREG(WEEKEVENTREG_90_20), (int)CHECK_WEEKEVENTREG(WEEKEVENTREG_KICKOUT_WAIT),
+                (int)CHECK_EVENTINF(EVENTINF_34), (int)CHECK_EVENTINF(EVENTINF_41));
         } else if (c.op == "cvar") {
             CVarSetInteger(arg(0).c_str(), (s32)ParseInt(arg(1)));
             // As the menu does (UIWidgets.cpp): hooks registered for this CVar re-register with the new value, so a

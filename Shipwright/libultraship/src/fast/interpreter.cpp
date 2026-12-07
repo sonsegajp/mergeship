@@ -21,7 +21,11 @@
 #include <list>
 #include <stack>
 #include <chrono>
+#if defined(_MSC_VER)
 #include <intrin.h>
+#elif defined(__x86_64__) || defined(__i386__)
+#include <x86intrin.h>
+#endif
 #include "fast/resource/type/Light.h"
 
 #ifndef _LANGUAGE_C
@@ -1352,11 +1356,23 @@ void Interpreter::ImportTextureRgba32(int tile, bool importReplacement) {
     if (maskH != 0 && (1u << maskH) >= tile_h && (1u << maskH) < height) {
         height = 1u << maskH;
     }
-    if ((pyramidLike || clampS) && tile_w > 0 && tile_w < width) {
-        width = tile_w;
+    // (MergeShip2: an HD texture loaded whole takes its own stored size and row stride -- the render tile's line size
+    // is in nominal texels, which read its rows that many times too short)
+    if ((metadata->h_byte_scale != 1.0f || metadata->v_pixel_scale != 1.0f) && metadata->width > 0 &&
+        metadata->height > 0 && size_bytes >= metadata->width * metadata->height * 4) {
+        width = metadata->width;
+        height = metadata->height;
+        full_image_line_size_bytes = width * 4;
     }
-    if ((pyramidLike || clampT) && tile_h > 0 && tile_h < height) {
-        height = tile_h;
+    // (MergeShip2: an HD texture's tile is in its nominal texels; its pixels are that times its scale -- without it,
+    // a clamped HD texture was cut down to its top-left corner)
+    const uint32_t tileWPixels = (uint32_t)lroundf(tile_w * (metadata->h_byte_scale > 0.0f ? metadata->h_byte_scale : 1.0f));
+    const uint32_t tileHPixels = (uint32_t)lroundf(tile_h * (metadata->v_pixel_scale > 0.0f ? metadata->v_pixel_scale : 1.0f));
+    if ((pyramidLike || clampS) && tileWPixels > 0 && tileWPixels < width) {
+        width = tileWPixels;
+    }
+    if ((pyramidLike || clampT) && tileHPixels > 0 && tileHPixels < height) {
+        height = tileHPixels;
     }
 
     if (full_image_line_size_bytes == size_bytes) {
@@ -6008,6 +6024,14 @@ bool gfx_regs_ex_handler_custom(F3DGfx** cmd0) {
         if (!gfx->mShadowPass) {
             gfx->KeepWorldCamera();
         }
+    } else if (what == 14) {
+        // (MergeShip2, a picture with a clear background: w1 1 clears the framebuffer drawn to now to transparent and
+        // turns alpha coverage on; 0 turns it off. See GfxRenderingAPI::ClearColorTransparent.)
+        gfx->Flush();
+        if (w1 != 0) {
+            gfx->mRapi->ClearColorTransparent();
+        }
+        gfx->mRapi->SetAlphaCoverage(w1 != 0);
     } else if (what == 12) {
         // (w1: the pass's numbers, 48 of them; 0: the game left the place empty)
         if (!gfx->mShadowPass && cmd->words.w1 != 0) {
@@ -6341,15 +6365,24 @@ static void gfx_step_inner();
 static uint64_t sOpTicks[256];
 static uint32_t sOpCount[256];
 
+// The processor's cycle counter on x86; elsewhere (Android's ARM) the steady clock's nanoseconds.
+static inline uint64_t gfx_op_ticks() {
+#if defined(_MSC_VER) || defined(__x86_64__) || defined(__i386__)
+    return __rdtsc();
+#else
+    return (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
+#endif
+}
+
 static void gfx_step() {
     if (!sShadowTiming) {
         gfx_step_inner();
         return;
     }
     const uint8_t op = (uint8_t)(g_exec_stack.currCmd()->words.w0 >> 24);
-    const uint64_t before = __rdtsc();
+    const uint64_t before = gfx_op_ticks();
     gfx_step_inner();
-    sOpTicks[op] += __rdtsc() - before;
+    sOpTicks[op] += gfx_op_ticks() - before;
     sOpCount[op]++;
 }
 

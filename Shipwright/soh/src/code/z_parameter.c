@@ -5270,6 +5270,9 @@ const char* digitTextures[] = { gCounterDigit0Tex, gCounterDigit1Tex, gCounterDi
                                 gCounterDigit2Tex, gCounterDigit3Tex, gCounterDigit4Tex, gCounterDigit5Tex,
                                 gCounterDigit6Tex, gCounterDigit7Tex, gCounterDigit8Tex };
 
+// MergeShip2: set by the Zelda Engine mod (ZeControls.inc); NULL everywhere else
+void (*gMergeShipInterfaceDrawEnd)(PlayState* play) = NULL;
+
 void Interface_Draw(PlayState* play) {
     static s16 magicArrowEffectsR[] = { 255, 100, 255 };
     static s16 magicArrowEffectsG[] = { 0, 100, 255 };
@@ -6583,6 +6586,11 @@ void Interface_Draw(PlayState* play) {
 
     if (pauseCtx->debugState == 3) {
         FlagSet_Update(play);
+    }
+
+    // MergeShip2: the Zelda Engine mod draws over the HUD here (its item and mask rows, ZeControls.inc)
+    if (gMergeShipInterfaceDrawEnd != NULL) {
+        gMergeShipInterfaceDrawEnd(play); // (opens its own nested OPEN_DISPS block on the same graphics context)
     }
 
     if (interfaceCtx->unk_244 != 0) {

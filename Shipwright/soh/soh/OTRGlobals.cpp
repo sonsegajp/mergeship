@@ -490,7 +490,12 @@ void OTRGlobals::RunExtract(int argc, char* argv[]) {
     OSFatal();
 #endif
 
-    if (!std::filesystem::exists(installPath + "/assets")) {
+    // MergeShip2: the extractor's assets are needed only to make archives; with current ones there (Android, where
+    // the player copies them over and nothing is extracted) the game starts without them.
+    const bool haveArchives =
+        std::filesystem::exists(Ship::Context::LocateFileAcrossAppDirs("oot.o2r", appShortName)) ||
+        std::filesystem::exists(Ship::Context::LocateFileAcrossAppDirs("oot-mq.o2r", appShortName));
+    if (!std::filesystem::exists(installPath + "/assets") && (!haveArchives || shouldRegen)) {
         SohGui::RegisterPopup("Extractor assets not found",
                               "No O2R files found. Missing 'assets/' folder needed to generate OTR file.\nPlease "
                               "re-extract them from the download or.\n\nExiting...",
@@ -1069,10 +1074,18 @@ void OTRGlobals::Initialize() {
     context->GetWindow()->SetForceCursorVisibility(CVarGetInteger(CVAR_SETTING("CursorVisibility"), 0));
 
     context->InitAudio({ .SampleRate = 32000,
+#ifdef __ANDROID__
+                         // MergeShip2 (Google TV): the TV's own output path adds ~150 ms (QM6K audio_flinger), so the
+                         // game's side is kept short: libultraship's usual reservoir (~77 ms) and 16 ms device
+                         // buffers instead of 128 ms and 32 ms; the user heard the sound late.
+                         .SampleLength = 512,
+                         .DesiredBuffered = 2480 });
+#else
                          .SampleLength = 1024,
                          // 4096 frames at 32 kHz (~128 ms) gives enough reservoir for frame
                          // jitter and slow-frame spikes without perceptible audio latency.
                          .DesiredBuffered = 4096 });
+#endif
 
     // The menu is set up before audio is initialized, so its list of available audio backends has to be
     // populated here rather than in Menu::InitElement (where the window backends are handled).

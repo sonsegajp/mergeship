@@ -163,6 +163,11 @@ void Gui::Init() {
     // Scale everything by 2 for Android
     ImGui::GetStyle().ScaleAllSizes(2.0f);
     mImGuiIo->FontGlobalScale = 2.0f;
+    // MergeShip2 (Google TV): no keyboard or mouse there, so the controller's Back/Select opens the menu and moves
+    // through it (Controller Navigation) unless the player has turned that off.
+    if (Ship::Context::GetRawInstance()->GetConsoleVariables()->Get(CVAR_IMGUI_CONTROLLER_NAV) == nullptr) {
+        Ship::Context::GetRawInstance()->GetConsoleVariables()->SetInteger(CVAR_IMGUI_CONTROLLER_NAV, 1);
+    }
 #endif
 
     mImGuiIniPath = Context::GetPathRelativeToAppDirectory("imgui.ini");

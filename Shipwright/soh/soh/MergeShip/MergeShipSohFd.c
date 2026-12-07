@@ -16,6 +16,7 @@ void FrameInterpolation_RecordCloseChild(void);
 // See MergeShipSohFd.h.
 
 extern PlayState* gPlayState;
+s32 MergeShip_FormHyruleMaskFit(u8 form, u8 mask, f32 out[7]); // MergeShipMMMasks.c (BUG-0173)
 
 // ---- options -----------------------------------------------------------------------------------------------------
 
@@ -230,8 +231,12 @@ s32 MergeShip_SohFd_FormItemOverride(u8 form, u8 item) {
         return 1;
     }
 
-    // soh_fd "Forms Wear Trade Masks": Hyrule's own masks may be worn over a form.
+    // soh_fd "Forms Wear Trade Masks": Hyrule's own masks may be worn over a form -- MergeShip2 (BUG-0173): and
+    // Majora's Mask's other masks, all but the Giant's Mask (MergeShip_MMMasks_Use).
     if ((item >= ITEM_MASK_KEATON) && (item <= ITEM_MASK_TRUTH)) {
+        return MergeShip_SohFd_FormsWearTradeMasks() ? 1 : -1;
+    }
+    if ((item >= ITEM_MM_MASK_TRUTH) && (item < ITEM_MM_MASK_TRUTH + (MM_MASK_GIANT - MM_MASK_TRUTH))) {
         return MergeShip_SohFd_FormsWearTradeMasks() ? 1 : -1;
     }
 
@@ -279,7 +284,10 @@ u8 MergeShip_SohFd_WornHyruleMask(PlayState* play, Player* player) {
         return player->currentMask;
     }
     if (MERGESHIP_FORM_IS_MM(player->mergeShipForm) && (player == GET_PLAYER(play))) {
-        return MergeShip_SohFd_FormTradeMask();
+        u8 overForm = MergeShip_SohFd_FormTradeMask();
+        // BUG-0173: one of MM's masks over a form is drawn by MergeShipMMMasks.c, never from Hyrule's mask lists
+        // (sMaskDlists[mask - 1] read past its end and crashed).
+        return (overForm < PLAYER_MASK_MAX) ? overForm : PLAYER_MASK_NONE;
     }
     return PLAYER_MASK_NONE;
 }
@@ -320,7 +328,8 @@ void MergeShip_SohFd_DrawOnHead(PlayState* play, Player* player, Gfx** dList) {
     s32 i;
 
     sSohFdMaskMtxList = NULL;
-    if ((mask == PLAYER_MASK_NONE) || (*dList == NULL)) {
+    // (BUG-0173: a form's head matrix is on the stack whether or not its head limb has a list of its own)
+    if ((mask == PLAYER_MASK_NONE) || ((*dList == NULL) && !MERGESHIP_FORM_IS_MM(player->mergeShipForm))) {
         return;
     }
     fit = (mask == PLAYER_MASK_BUNNY) && MergeShip_SohFd_BunnyHoodFit(player, &raiseY, &pitch, &scale);
@@ -345,6 +354,17 @@ void MergeShip_SohFd_DrawOnHead(PlayState* play, Player* player, Gfx** dList) {
         }
         if (scale != 1.0f) {
             Matrix_Scale(scale, scale, scale, MTXMODE_APPLY);
+        }
+    } else if (MERGESHIP_FORM_IS_MM(player->mergeShipForm)) {
+        // BUG-0173: the mask on the form's own head (Ocarina of Time's young Link's head mapped onto the form's;
+        // tools/gen_form_mask_fit.py), not where the head limb's origin happens to put it.
+        f32 formFit[7];
+        if (MergeShip_FormHyruleMaskFit(player->mergeShipForm, mask, formFit)) {
+            Matrix_Translate(formFit[0], formFit[1], formFit[2], MTXMODE_APPLY);
+            if (formFit[6] != 0.0f) {
+                Matrix_RotateZ(BINANG_TO_RAD((s16)formFit[6]), MTXMODE_APPLY);
+            }
+            Matrix_Scale(formFit[3], formFit[4], formFit[5], MTXMODE_APPLY);
         }
     }
     for (i = 0; i < 8; i++) {

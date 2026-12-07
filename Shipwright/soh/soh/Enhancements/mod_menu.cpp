@@ -268,6 +268,11 @@ void UpdateModFiles(bool init = false, bool reset = false) {
                 }
                 std::sort(ootrsFiles.begin(), ootrsFiles.end());
                 SOH::MountOotrsArchives(ootrsFiles);
+                // MergeShip2 (BUG-0169/0170): resources looked up before the mods were mounted (the asset checks at
+                // start-up) left their alt/ lookups cached as "not found", so a mod's replacement never loaded while
+                // "Enable Mods" was on from the start (the adult built on the stock skeleton with the mod's hands and
+                // eyes). Nothing of alt/ has loaded yet: those cached misses go.
+                Ship::Context::GetRawInstance()->GetResourceManager()->UnloadResources("alt/*");
             }
         }
         if (changed) {

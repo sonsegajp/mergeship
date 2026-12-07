@@ -9,6 +9,9 @@ s16 sKaleidoSetupKscpPos1[] = { PAUSE_MAP, PAUSE_QUEST, PAUSE_EQUIP, PAUSE_ITEM 
 f32 sKaleidoSetupEyeX1[] = { -64.0f, 0.0f, 64.0f, 0.0f };
 f32 sKaleidoSetupEyeZ1[] = { 0.0f, -64.0f, 0.0f, 64.0f };
 
+// MergeShip2 Zelda Engine mod: its own pause screen takes START (ZePause.inc); returns true when it did.
+s32 (*gMergeShipPauseOpen)(PlayState* play) = NULL;
+
 void KaleidoSetup_Update(PlayState* play) {
     PauseContext* pauseCtx = &play->pauseCtx;
     Input* input = &play->state.input[0];
@@ -25,6 +28,10 @@ void KaleidoSetup_Update(PlayState* play) {
                 pauseCtx->debugState = 3;
             }
         } else if (CHECK_BTN_ALL(input->press.button, BTN_START)) {
+            if (gMergeShipPauseOpen != NULL && gMergeShipPauseOpen(play)) {
+                return;
+            }
+
 
             gSaveContext.prevHudVisibilityMode = gSaveContext.hudVisibilityMode;
 

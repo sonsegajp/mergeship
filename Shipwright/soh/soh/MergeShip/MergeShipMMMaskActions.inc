@@ -31,13 +31,13 @@ static s32 MergeShip_MMMasks_BDoAction(Player* this) {
     if (MERGESHIP_FORM_IS_MM(this->mergeShipForm) || !CVarGetInteger(CVAR_ENHANCEMENT("MergeShip.MMMasks"), 1)) {
         return MM_DO_ACTION_UNDEFINED;
     }
-    if (MERGESHIP_WEARS_MM_MASK(this, MM_MASK_BLAST)) {
+    if (MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_BLAST)) {
         return MM_DO_ACTION_EXPLODE;
     }
-    if (MERGESHIP_WEARS_MM_MASK(this, MM_MASK_BREMEN)) {
+    if (MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_BREMEN)) {
         return MM_DO_ACTION_MARCH;
     }
-    if (MERGESHIP_WEARS_MM_MASK(this, MM_MASK_KAMARO)) {
+    if (MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_KAMARO)) {
         return MM_DO_ACTION_DANCE;
     }
     return MM_DO_ACTION_UNDEFINED;
@@ -220,7 +220,7 @@ static void MergeShip_MMMasks_StartDance(PlayState* play, Player* this) {
 
 // MM Player_GetIdleAnim: with the Mask of Scents on, Link sniffs (gPlayerAnim_cl_msbowait) instead of standing.
 LinkAnimationHeader* MergeShip_MMMasks_IdleAnim(Player* this) {
-    if (MERGESHIP_WEARS_MM_MASK(this, MM_MASK_SCENTS) && CVarGetInteger(CVAR_ENHANCEMENT("MergeShip.MMMasks"), 1)) {
+    if (MERGESHIP_WEARS_MM_MASK_ANY(this, MM_MASK_SCENTS) && CVarGetInteger(CVAR_ENHANCEMENT("MergeShip.MMMasks"), 1)) {
         return (LinkAnimationHeader*)mm_gPlayerAnim_cl_msbowait;
     }
     return NULL;

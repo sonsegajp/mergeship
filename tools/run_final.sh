@@ -40,6 +40,15 @@ done
 for d in assets randomizer presets; do
     [ -d "$STAGE/$d" ] && [ ! -d "$RUN/$d" ] && cp -r "$STAGE/$d" $RUN/
 done
+# The Zelda Engine mod's own art (tools/pause_art/bake.py), fresh every run
+if [ -d "$STAGE/zengine/ui" ]; then
+    rm -rf $RUN/zengine/ui && mkdir -p $RUN/zengine && cp -r "$STAGE/zengine/ui" $RUN/zengine/
+fi
+# A Zelda Engine Studio project the test brings (<testdir>/project: level.json, models/, music/), else none
+rm -rf $RUN/zengine/project
+if [ -d "$T/project" ]; then
+    mkdir -p $RUN/zengine && cp -r "$T/project" $RUN/zengine/project
+fi
 # The staged settings every time, and no saves: a run must not depend on what an earlier one left behind.
 for f in shipofharkinian.json 2ship2harkinian.json imgui.ini; do
     [ -f "$STAGE/$f" ] && cp -f "$STAGE/$f" $RUN/
@@ -104,7 +113,11 @@ else
     [ -f "$T/script_2ship.txt" ] && export MERGESHIP_TEST_SCRIPT_2SHIP="$W/script_2ship.txt"
 fi
 echo "running $NAME on mergeship.exe (first engine $ENGINE, ${TO}s), recording every frame"
-timeout $TO ./mergeship.exe --engine $ENGINE --muted --record "$W/frames.mp4" > /dev/null 2>&1 &
+# MS_HOST_ARGS: extra host options (e.g. --zelda-engine runs the Zelda Engine mod's mode)
+# MS_EXE: run the host under another name (e.g. "Zelda Engine.exe": the name turns the mod's mode on)
+EXE=${MS_EXE:-mergeship.exe}
+[ "$EXE" != "mergeship.exe" ] && cp -f mergeship.exe "$EXE"
+timeout $TO "./$EXE" --engine $ENGINE --muted --record "$W/frames.mp4" $MS_HOST_ARGS > /dev/null 2>&1 &
 GAME=$!
 # A crash leaves the game waiting on its crash dialog until the timeout: end it once the dump is written.
 while kill -0 $GAME 2>/dev/null; do

@@ -15,6 +15,7 @@
 // Every hint shown fires OnRandoHintRevealed, as GossipStoneHints.cpp does, so the Hint Tracker records it.
 
 #include "MergeShipMaskMessages.h"
+#include "soh/MergeShip/MergeShipMMMasks.h" // MERGESHIP_WEARS_MM_MASK_ANY (BUG-0173)
 
 #include <set>
 #include <string>
@@ -226,7 +227,7 @@ std::string MergeShip_TruthExtraHintText(RandomizerHint stoneHint) {
 void MergeShip_AppendTruthExtraHint(CustomMessage& msg, RandomizerHint stoneHint) {
     if (!IS_RANDO || (stoneHint == RH_NONE) || (gPlayState == nullptr) ||
         !CVarGetInteger(CVAR_ENHANCEMENT("MergeShip.TruthExtraHint"), 1) ||
-        !MERGESHIP_WEARS_MM_MASK(GET_PLAYER(gPlayState), MM_MASK_TRUTH)) {
+        !MERGESHIP_WEARS_MM_MASK_ANY(GET_PLAYER(gPlayState), MM_MASK_TRUTH)) {
         return;
     }
     CustomMessage extraMsg;

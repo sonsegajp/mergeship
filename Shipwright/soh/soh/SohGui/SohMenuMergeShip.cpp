@@ -289,6 +289,10 @@ void SohMenu::AddMenuMergeShip() {
         .Options(CheckboxOptions().DefaultValue(true).Tooltip(
             "Wearing the Gibdo Mask, Captain's Hat or Garo's Mask, ReDeads dance instead of attacking, as Majora's "
             "Mask's ReDeads do."));
+    AddWidget(path, "Bunny Hood Keeps Stalchildren Away", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("MergeShip.BunnyHoodStalchildren"))
+        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
+            "Majora's Mask's Bunny Hood keeps Hyrule Field's Stalchildren away at night, as Hyrule's Bunny Hood does."));
     AddWidget(path, "Mask of Truth Reads Gossip Stones", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("MergeShip.TruthGossipStones"))
         .Options(CheckboxOptions().DefaultValue(true).Tooltip(
@@ -455,8 +459,9 @@ void SohMenu::AddMenuMergeShip() {
     AddWidget(path, "Forms Wear Trade Masks", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("MergeShip.FormsWearTradeMasks"))
         .Options(CheckboxOptions().DefaultValue(false).Tooltip(
-            "Lets your transformed forms wear the child trade masks (Bunny Hood, Mask of Truth, and so on) "
-            "without turning back or having them unequipped."));
+            "Lets your transformed forms wear the child trade masks (Bunny Hood, Mask of Truth, and so on) and "
+            "Majora's Mask's other masks (all but the Giant's Mask) without turning back or having them "
+            "unequipped."));
     AddWidget(path, "Stuck Safeguards (Navi turn-back prompt)", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("MergeShip.StuckSafeguards"))
         .Options(CheckboxOptions().DefaultValue(true).Tooltip(
@@ -808,6 +813,28 @@ void SohMenu::AddMenuMergeShip() {
     AddWidget(path, "Background Blur Strength: %d%%", WIDGET_CVAR_SLIDER_INT)
         .CVar("gMergeShip.FocusBlurStrength")
         .Options(IntSliderOptions().Min(20).Max(100).DefaultValue(70).Tooltip("How strongly it is blurred."));
+
+    // The Zelda Engine mod's settings (soh/MergeShip/Engine): its HUD modes, after the 2026 remake's
+    path.sidebarName = "Zelda Engine";
+    AddSidebarEntry("Mergeship", path.sidebarName, 1);
+    path.column = SECTION_COLUMN_1;
+    AddWidget(path, "Zelda Engine", WIDGET_SEPARATOR_TEXT);
+    static const std::map<int32_t, const char*> sZeHudModes = {
+        { 0, "Normal" },
+        { 1, "Pro (minimal)" },
+        { 2, "Master (none)" },
+    };
+    AddWidget(path, "HUD", WIDGET_CVAR_COMBOBOX)
+        .CVar("gZeldaEngine.HudMode")
+        .Options(ComboboxOptions().ComboMap(sZeHudModes).DefaultIndex(0).Tooltip(
+            "Normal: everything on screen.\nPro: hearts, magic, rupees and the item buttons show for a few seconds when "
+            "they change or when health is low; action prompts and Navi stay.\nMaster: nothing on screen.\n"
+            "(The Zelda Engine mod only.)"));
+    AddWidget(path, "Eye Switches Take the Hookshot", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.EyeSwitchHookshot")
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "Eye switches are hit by the hookshot (and longshot) as well as arrows and slingshot seeds. On in the "
+            "Zelda Engine mod."));
 
 #ifdef MERGESHIP_HOSTED
     // MergeShip2 (BUG-0096): Termina's own settings, set from here (include/mergeship/MenuMirror.hpp). The ones both

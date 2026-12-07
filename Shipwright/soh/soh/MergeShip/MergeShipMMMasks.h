@@ -30,6 +30,11 @@ void MergeShip_MMMasks_DrawAfterSkeleton(PlayState* play, Player* player);
 void MergeShip_MMMasks_RestoreOnSceneLoad(Player* player);
 // The item of a currentMask value that is one of these masks, or ITEM_NONE.
 u8 MergeShip_MMMasks_ItemOfMask(u8 currentMask);
+// MergeShip2 (BUG-0173): the MM mask (MM_MASK_*) the player wears -- a human's, or one worn over a form with "Forms Wear
+// Trade Masks" (a form's currentMask is its own transformation mask). MERGESHIP_WEARS_MM_MASK in MergeShipForms.h reads
+// only currentMask; the MM masks' own effects and reactions use this one.
+u8 MergeShip_WornMMMask(Player* player);
+#define MERGESHIP_WEARS_MM_MASK_ANY(player, mmMask) (MergeShip_WornMMMask(player) == (mmMask))
 
 // MM's ACTORCTX_FLAG_3: something in the room holds a stray fairy (the Great Fairy's Mask's hair lifts and
 // sparkles). Set every frame by whatever holds one; cleared after the player is drawn.

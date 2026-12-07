@@ -17,6 +17,10 @@ int MergeShipSettings_Pull(const char* why);
 // With 2Ship's Ship::Context still active, before it is suspended: values the player changed in 2Ship -> SoH's CVars.
 // Returns how many SoH CVars were written.
 int MergeShipSettings_PushBack();
+// BUG-0172: the controller bindings (CVar block gControllers) copied whole between the games, SoH -> 2Ship (toSoh false:
+// "start", then the shared ControlDeck reloads from it; "resume") or 2Ship -> SoH (toSoh true: "suspend", "shutdown";
+// SoH's config file is written). Independent of "Share Settings with Termina": there is only one deck.
+int MergeShipSettings_Controllers(bool toSoh, const char* why);
 // SoH shares its settings with this 2Ship (hosted, SoH loaded, its option on).
 bool MergeShipSettings_Active();
 // Test log: every row's SoH and 2Ship values (MergeShipHostTest.cpp "settings").

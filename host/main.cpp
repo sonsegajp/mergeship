@@ -17,6 +17,8 @@
 //   --settle SECONDS                   how long the last arrival is watched before the test ends (default 10)
 //   --record FILE                      record every frame to FILE (a video, through ffmpeg) and FILE.frames.csv
 //   --ffmpeg PATH                      the ffmpeg used by --record (default: ffmpeg on PATH)
+#include <cwctype>
+
 #include "EngineModule.h"
 #include "FrameRecorder.h"
 #include "NetService.h"
@@ -131,6 +133,25 @@ std::wstring ExeDirectory() {
     const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
     std::wstring dir(path, length);
     return dir.substr(0, dir.find_last_of(L"\\/"));
+}
+
+// The Zelda Engine mod: this same binary copied as "Zelda Engine.exe" (into its own folder, so it keeps its own
+// settings and saves) runs the games in mod mode (--zelda-engine, soh/MergeShip/Engine/ZeEngine.inc).
+bool sZeldaEngine = false;
+bool DetectZeldaEngine(int argc, char** argv) {
+    for (int i = 1; i < argc; i++) {
+        if (std::string(argv[i]) == "--zelda-engine") {
+            return true;
+        }
+    }
+    wchar_t path[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring name(path, length);
+    name = name.substr(name.find_last_of(L"\\/") + 1);
+    for (auto& c : name) {
+        c = (wchar_t)towlower(c);
+    }
+    return name.find(L"engine") != std::wstring::npos;
 }
 
 void HostLog(void*, int32_t level, const char* message) {
@@ -546,7 +567,8 @@ bool Host::InitEngines(int argc, char** argv) {
 
 void Host::SetTitle() {
     if (HWND window = static_cast<HWND>(FindGameWindow())) {
-        const std::wstring title = L"MergeShip2 - " + Widen(mEngines[mActive]->module.Name());
+        const std::wstring title =
+            sZeldaEngine ? std::wstring(L"Zelda Engine") : L"MergeShip2 - " + Widen(mEngines[mActive]->module.Name());
         SetWindowTextW(window, title.c_str());
     }
 }
@@ -736,11 +758,24 @@ int main(int argc, char** argv) {
     sLog = _wfopen(L"mergeship-host.log", L"w");
     Options options = ParseOptions(argc, argv);
     Logf("mergeship.exe starting (first engine %s%s)", options.first.c_str(), options.only.empty() ? "" : ", only");
-    // The games' argv: just the program name; host options are not theirs.
+    // The games' argv: just the program name; host options are not theirs (the mod flag is).
+    // (The mod finds its mode from the exe name itself: SoH reads a first argument as a ROM to extract.)
+    sZeldaEngine = DetectZeldaEngine(argc, argv);
     static char* gameArgv[] = { argv[0], nullptr };
+    int gameArgc = 1;
+    if (sZeldaEngine) {
+        SetEnvironmentVariableW(L"ZELDA_ENGINE", L"1"); // tells the game it is the mod (ZeEngine.inc)
+        // The mod runs in SoH alone (the masks, forms and MM assets all live there); Termina's engine would only
+        // add start-up time, and in a fresh folder its first-run extractor crashed in the shared window.
+        if (options.only.empty()) {
+            options.only = "soh";
+            options.first = "soh";
+        }
+        Logf("Zelda Engine mode (SoH only)");
+    }
     CarryConfigs(false);
     Host host(options);
-    const int result = host.Run(1, gameArgv);
+    const int result = host.Run(gameArgc, gameArgv);
     CarryConfigs(true);
     return result;
 }

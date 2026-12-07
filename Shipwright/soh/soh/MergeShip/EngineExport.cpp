@@ -31,6 +31,9 @@
 #error "LUS_ABI_ID must be defined for this file (see soh/CMakeLists.txt, MERGESHIP_HOSTED)"
 #endif
 
+// The Zelda Engine mod (the same host copied as "Zelda Engine.exe" passes --zelda-engine): its levels, boot and kit
+#include "soh/MergeShip/Engine/ZeEngine.inc"
+
 extern "C" {
 int SohHosted_Init(int argc, char* argv[]); // soh/src/code/main.c
 void SohHosted_Shutdown(void);              // soh/src/code/main.c
@@ -55,7 +58,11 @@ extern "C" uint8_t __osMaxControllers = 4; // MAXCONTROLLERS
 
 namespace {
 constexpr int32_t kResumeInputBlockId = 0x4D53; // 'MS'
+#ifdef __ANDROID__
+constexpr int32_t kDesiredBuffered = 2480; // OTRGlobals::Initialize's InitAudio (shorter on the TV: its output adds ~150 ms)
+#else
 constexpr int32_t kDesiredBuffered = 4096;      // OTRGlobals::Initialize's InitAudio
+#endif
 
 const MsHostServices* sHost = nullptr;
 Ship::Context* sContext = nullptr;
@@ -125,6 +132,7 @@ MS_ENGINE_EXPORT const MsEngineAbi* MsEngine_GetAbi(void) {
 }
 
 MS_ENGINE_EXPORT int32_t MsEngine_Init(const MsHostServices* host, int32_t argc, char** argv) {
+    ZeEngine::ParseArgs(argc, argv); // before SoH starts: its init functions read the mode
     sHost = host;
     MergeShipHost_SetServices(host);
     MergeShipAnchor_SetHostServices(host);

@@ -887,6 +887,26 @@ void GfxRenderingAPIDX11::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, siz
     const bool explicitBlend = mCurrentBlendMode != 0;
     if (explicitBlend) {
         blendState = mBlendModeStates[mCurrentBlendMode].Get();
+    } else if (mAlphaCoverage && blendState != nullptr) {
+        // (MergeShip2, G_REGS_EX 14: a blended draw also adds its coverage to the framebuffer's alpha)
+        D3D11_BLEND_DESC desc;
+        blendState->GetDesc(&desc);
+        if (desc.RenderTarget[0].BlendEnable) {
+            if (mCoverageBlend == nullptr) {
+                D3D11_BLEND_DESC cover;
+                ZeroMemory(&cover, sizeof(cover));
+                cover.RenderTarget[0].BlendEnable = true;
+                cover.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+                cover.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+                cover.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+                cover.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+                cover.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+                cover.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+                cover.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+                ThrowIfFailed(mDevice->CreateBlendState(&cover, mCoverageBlend.GetAddressOf()));
+            }
+            blendState = mCoverageBlend.Get();
+        }
     }
     if (mLastBlendState.Get() != blendState ||
         (explicitBlend && memcmp(mLastBlendFactor, mCurrentBlendFactor, sizeof(mLastBlendFactor)) != 0)) {
@@ -1064,6 +1084,16 @@ void GfxRenderingAPIDX11::StartDrawToFramebuffer(int fb_id, float noise_scale) {
     mContext->Map(mPerFrameCb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms);
     memcpy(ms.pData, &mPerFrameCbData, sizeof(PerFrameCB));
     mContext->Unmap(mPerFrameCb.Get(), 0);
+}
+
+void GfxRenderingAPIDX11::ClearColorTransparent() {
+    FramebufferDX11& fb = mFrameBuffers[mCurrentFramebuffer];
+    const float clearColor[] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    mContext->ClearRenderTargetView(fb.render_target_view.Get(), clearColor);
+}
+
+void GfxRenderingAPIDX11::SetAlphaCoverage(bool on) {
+    mAlphaCoverage = on;
 }
 
 void GfxRenderingAPIDX11::ClearFramebuffer(bool color, bool depth) {

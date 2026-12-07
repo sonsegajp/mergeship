@@ -1465,13 +1465,13 @@ static void MsGd_AxeTrail(Player* this, s32 on) {
 
 
 // (Ocarina of Time's, by path)
-static const char sMsGdIkWalkAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleWalkAnim";
-static const char sMsGdIkRunAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleRunAnim";
-static const char sMsGdIkVerticalAttackAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleVerticalAttackAnim";
-static const char sMsGdIkAxeStuckAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleAxeStuckAnim";
-static const char sMsGdIkRecoverFromVerticalAttackAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleRecoverFromVerticalAttackAnim";
-static const char sMsGdIkHorizontalAttackAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleHorizontalAttackAnim";
-static const char sMsGdIkRecoverFromHorizontalAttackAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleRecoverFromHorizontalAttackAnim";
+static const ALIGN_ASSET(2) char sMsGdIkWalkAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleWalkAnim";
+static const ALIGN_ASSET(2) char sMsGdIkRunAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleRunAnim";
+static const ALIGN_ASSET(2) char sMsGdIkVerticalAttackAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleVerticalAttackAnim";
+static const ALIGN_ASSET(2) char sMsGdIkAxeStuckAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleAxeStuckAnim";
+static const ALIGN_ASSET(2) char sMsGdIkRecoverFromVerticalAttackAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleRecoverFromVerticalAttackAnim";
+static const ALIGN_ASSET(2) char sMsGdIkHorizontalAttackAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleHorizontalAttackAnim";
+static const ALIGN_ASSET(2) char sMsGdIkRecoverFromHorizontalAttackAnim[] = "__OTR__oot/objects/object_ik/gIronKnuckleRecoverFromHorizontalAttackAnim";
 
 #define MSGD_AXE_VERTICAL_SPEED 1.5f   // (EnIk: its overhead blow's and both recoveries' play speed)
 #define MSGD_AXE_HIT_AHEAD 70.0f       // (EnIk: where the blow lands, 70 ahead)

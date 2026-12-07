@@ -29,7 +29,12 @@ inline void* MsDl_CutBeforeTexture(const char* path, const char* texture, size_t
     // A mod's XML list keeps its paths as pointers to its own strings (G_*_OTR_FILEPATH): the copy keeps it alive.
     static std::unordered_map<std::string, std::shared_ptr<Fast::DisplayList>> sSources;
 
-    const std::string key = std::string(path) + "#" + texture;
+    // (one copy while alternate assets are on and one while off: BUG-0177, a copy made in one state was drawn in the
+    // other after the player switched "Enable Mods")
+    auto* context = Ship::Context::GetRawInstance();
+    const bool alt = (context != nullptr) && (context->GetResourceManager() != nullptr) &&
+                     context->GetResourceManager()->IsAltAssetsEnabled();
+    const std::string key = std::string(path) + "#" + texture + (alt ? "#alt" : "");
     auto found = sCuts.find(key);
     if (found != sCuts.end()) {
         return found->second.data();

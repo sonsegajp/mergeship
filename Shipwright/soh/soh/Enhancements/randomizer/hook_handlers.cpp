@@ -11,6 +11,7 @@
 #include "soh/Enhancements/randomizer/fishsanity.h"
 #include "soh/Enhancements/randomizer/static_data.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
+#include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/SohGui/ImGuiUtils.h"
 #include "soh/Notification/Notification.h"
 #include "soh/SaveManager.h"
@@ -505,9 +506,14 @@ void RandomizerOnPlayerUpdateForItemQueueHandler() {
 // plants every bean patch at once for skip planting beans, growing the one in the current scene if it's loaded
 static void PlantAllBeans() {
     for (const BeanPatch& patch : beanPatches) {
+        const bool wasPlanted = (gSaveContext.sceneFlags[patch.scene].swch & (1 << patch.swchFlag)) != 0;
         gSaveContext.sceneFlags[patch.scene].swch |= 1 << patch.swchFlag;
         if (gPlayState->sceneNum == patch.scene) {
-            Flags_SetSwitch(gPlayState, patch.swchFlag);
+            Flags_SetSwitch(gPlayState, patch.swchFlag); // (runs OnSceneFlagSet itself)
+        } else if (!wasPlanted) {
+            // MergeShip2 (BUG-0168): a flag written straight into the save runs no hook, so Anchor never told the
+            // other players these beans were planted. The hook sends it, as Flags_SetSwitch does for the current scene.
+            GameInteractor_ExecuteOnSceneFlagSet(patch.scene, FLAG_SCENE_SWITCH, patch.swchFlag);
         }
     }
     ObjBean* bean = (ObjBean*)Actor_Find(&gPlayState->actorCtx, ACTOR_OBJ_BEAN, ACTORCAT_BG);
@@ -515,6 +521,11 @@ static void PlantAllBeans() {
         func_80B8FE00(bean);
     }
     AMMO(ITEM_BEAN) = 0;
+}
+
+// MergeShip2 test harness ("plantbeans", BUG-0168): the bean pack's planting, as a received pack runs it.
+void MergeShipTest_PlantAllBeans() {
+    PlantAllBeans();
 }
 
 void RandomizerOnItemReceiveHandler(GetItemEntry receivedItemEntry) {

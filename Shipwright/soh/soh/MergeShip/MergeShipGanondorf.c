@@ -1,6 +1,8 @@
 #include "soh/MergeShip/MergeShipGanondorf.h"
 #include "global.h"
+#include "align_asset_macro.h" // ALIGN_ASSET: asset names at even addresses (32-bit Android)
 #include "soh/MergeShip/MergeShipForms.h"
+#include "soh/ResourceManagerHelpers.h" // ResourceMgr_LoadGfxByName (his parts by name)
 #include "objects/object_ganon/object_ganon.h"
 #include "objects/object_gndd/object_gndd.h"
 #include "overlays/actors/ovl_En_Ganon_Mant/z_en_ganon_mant.h"
@@ -53,6 +55,9 @@ typedef struct {
 #define MS_GANONDORF_MAX_PARTS 32
 
 static const MsGanondorfPart* sParts;
+// (even addresses: the renderer takes an odd pointer for a segmented address; 32-bit Android placed literals at odd ones)
+static const ALIGN_ASSET(2) char sMsPhantomGanonMaskIconTex[] = "__OTR__mergeship/ganondorf/gPhantomGanonMaskIconTex";
+static const ALIGN_ASSET(2) char sMsGanonMaskIconTex[] = "__OTR__mergeship/ganondorf/gGanonMaskIconTex";
 static s32 sPartCount;
 static const Vec3f* sJoints;
 static f32 sRootScale;
@@ -1490,7 +1495,8 @@ static s32 MergeShip_Ganondorf_DrawPlayerImpl(PlayState* play, void** skeleton, 
                     ((armor != 0) || (cape != 0)) ? MergeShip_Ganondorf_ColorDL(sParts[i].dList, armor, cape) : NULL;
 
                 gSPMatrix(POLY_OPA_DISP++, &sMtx[i], G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
-                gSPDisplayList(POLY_OPA_DISP++, (colored != NULL) ? colored : (Gfx*)sParts[i].dList);
+                gSPDisplayList(POLY_OPA_DISP++,
+                               (colored != NULL) ? colored : ResourceMgr_LoadGfxByName(sParts[i].dList));
             }
         }
     }
@@ -1708,8 +1714,8 @@ void MergeShip_Ganondorf_PlayerUpdate(PlayState* play, Player* player) {
             sMaskIcons[3] = gItemIcons[ITEM_SWORD_BGS];
             sMaskIcons[4] = gItemIcons[ITEM_SWORD_KNIFE];
             sMaskIcons[5] = gItemIcons[ITEM_SWORD_MASTER];
-            gItemIcons[ITEM_MM_MASK_DEKU] = (void*)"__OTR__mergeship/ganondorf/gPhantomGanonMaskIconTex";
-            gItemIcons[ITEM_MM_MASK_FIERCE_DEITY] = (void*)"__OTR__mergeship/ganondorf/gGanonMaskIconTex";
+            gItemIcons[ITEM_MM_MASK_DEKU] = (void*)sMsPhantomGanonMaskIconTex;
+            gItemIcons[ITEM_MM_MASK_FIERCE_DEITY] = (void*)sMsGanonMaskIconTex;
             // his equipment (the B button's icon, the pause page's equip): his hand, the Iron Knuckle's axe
             gItemIcons[ITEM_SWORD_KOKIRI] = (void*)MS_GANONDORF_HAND_ICON;
             gItemIcons[ITEM_SWORD_MASTER] = (void*)MS_GANONDORF_HAND_ICON; // (the Master Sword too: his magic)

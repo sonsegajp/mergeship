@@ -148,6 +148,11 @@ void SkelAnime_DrawFlexLimbLod(PlayState* play, s32 limbIndex, void** skeleton, 
     Vec3f pos;
     Vec3s rot;
 
+    // MergeShip2: a limb a model mod failed to provide is skipped with its children (BUG-0171)
+    if (Lib_SegmentedToVirtual(skeleton[limbIndex]) == NULL) {
+        return;
+    }
+
     OPEN_DISPS(play->state.gfxCtx);
 
     Matrix_Push();
@@ -212,6 +217,11 @@ void SkelAnime_DrawFlexLod(PlayState* play, void** skeleton, Vec3s* jointTable, 
     Mtx* mtx = GRAPH_ALLOC(play->state.gfxCtx, dListCount * sizeof(Mtx));
 
     if (skeleton == NULL) {
+        return;
+    }
+    // MergeShip2: a model mod whose limbs did not load leaves no root limb; draw nothing instead of crashing
+    // (BUG-0171: the player in the Town Shooting Gallery with MM Adult Link.o2r)
+    if (Lib_SegmentedToVirtual(skeleton[0]) == NULL) {
         return;
     }
 

@@ -1126,6 +1126,11 @@ void Step() {
             u8 r = Item_Give(gPlayState, item);
             Log("GIVE 0x%02X -> 0x%02X quest=0x%06X mmQuest=0x%08X", item, r, MergeShip_Hyrule_GetQuestItems(),
                 gSaveContext.save.saveInfo.inventory.questItems);
+        } else if (c.op == "takequest") {
+            // takequest <QuestItem>: the debug save has every song; e.g. takequest 0x0E (Epona's Song) for the Romani
+            // Ranch reveal (BUG-0180). Follow with a warp: actors read it when they spawn.
+            REMOVE_QUEST_ITEM((s32)ParseInt(arg(0)));
+            Log("TAKEQUEST 0x%X quest=0x%08X", (u32)ParseInt(arg(0)), gSaveContext.save.saveInfo.inventory.questItems);
         } else if (c.op == "hyrulequest") {
             if (arg(0) == "all") {
                 for (u8 q = 0; q < MERGESHIP_OOT_QUEST_MAX; q++) {

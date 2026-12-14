@@ -614,18 +614,18 @@ void Menu::DrawElement() {
     ImVec2 pos = window->DC.CursorPos;
     float centerX = pos.x + windowWidth / 2 - (style.ItemSpacing.x * (menuEntries.size() + 1));
     std::vector<ImVec2> headerSizes;
-    float headerWidth = style.ItemSpacing.x;
+    // MergeShip (BUG-0179): every tab is followed by ItemSpacing (SameLine), not only the selected one, as SoH's menu
+    // counts it. With the extra "Mergeship" tab the row came out wider than this width, so the row got a horizontal
+    // scrollbar drawn over the tab names (cut off), the search box slid over "Rando" and a stray scrollbar showed.
+    float headerWidth = 0.0f;
     bool headerSearch = !CVarGetInteger("gSettings.Menu.SidebarSearch", 0);
     if (headerSearch) {
-        headerWidth += 200.0f + style.ItemSpacing.x + style.FramePadding.x;
+        headerWidth += 200.0f;
     }
     for (auto& label : menuOrder) {
         ImVec2 size = ImGui::CalcTextSize(label.c_str());
         headerSizes.push_back(size);
-        headerWidth += size.x + style.FramePadding.x * 2;
-        if (label == headerIndex) {
-            headerWidth += style.ItemSpacing.x;
-        }
+        headerWidth += size.x + style.FramePadding.x * 2 + style.ItemSpacing.x;
     }
     // Full screen menu with widths below 1280, heights below 800.
     // 5% of screen width/height padding on both sides above those resolutions.
@@ -651,7 +651,6 @@ void Menu::DrawElement() {
         headerHeight += style.ScrollbarSize;
         scrollbar = true;
     }
-    ImGui::SameLine();
     ImGui::SetNextWindowSizeConstraints({ 0, headerHeight }, { headerWidth, headerHeight });
     ImVec2 headerSelSize = { menuSize.x - buttonSize.x * 3 - style.ItemSpacing.x * 3, headerHeight };
     if (scrollbar) {
@@ -776,6 +775,11 @@ void Menu::DrawElement() {
     float columnHeight = sectionHeight - style.ItemSpacing.y * 4;
     ImGui::SetNextWindowPos(pos + style.ItemSpacing * 2);
     float sidebarWidth = 200 - style.ItemSpacing.x;
+    // MergeShip (BUG-0179): wide enough for the longest entry of this header.
+    for (auto& sidebarLabel : menuEntries.at(headerIndex).sidebarOrder) {
+        sidebarWidth = std::fmaxf(sidebarWidth, ImGui::CalcTextSize(sidebarLabel.c_str()).x +
+                                                    style.FramePadding.x * 2 + style.WindowPadding.x * 2);
+    }
 
     const char* sidebarCvar = menuEntries.at(headerIndex).sidebarCvar;
 

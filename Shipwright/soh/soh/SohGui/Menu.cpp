@@ -838,6 +838,11 @@ void Menu::DrawElement() {
     if (menuSize.x > 1600) {
         sidebarWidth = menuSize.x * 0.15f;
     }
+    // MergeShip (BUG-0179): wide enough for the longest entry of this header ("Forms & Fierce Deity" was cut off).
+    for (auto& sidebarLabel : menuEntries.at(headerIndex).sidebarOrder) {
+        sidebarWidth = std::fmaxf(sidebarWidth, ImGui::CalcTextSize(sidebarLabel.c_str()).x +
+                                                    style.FramePadding.x * 2 + style.WindowPadding.x * 2);
+    }
 
     const char* sidebarCvar = menuEntries.at(headerIndex).sidebarCvar;
 

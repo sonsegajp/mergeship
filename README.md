@@ -1,5 +1,7 @@
 # MergeShip
 
+<a href="https://recomplauncher.com/game/mergeship"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 Ocarina of Time and Majora's Mask as one game on PC. One program, `mergeship.exe`, runs both
 [Ship of Harkinian](https://github.com/HarbourMasters/Shipwright) (Hyrule) and
 [2 Ship 2 Harkinian](https://github.com/HarbourMasters/2ship2harkinian) (Termina). It switches between them through a

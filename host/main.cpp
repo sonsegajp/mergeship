@@ -17,11 +17,14 @@
 //   --settle SECONDS                   how long the last arrival is watched before the test ends (default 10)
 //   --record FILE                      record every frame to FILE (a video, through ffmpeg) and FILE.frames.csv
 //   --ffmpeg PATH                      the ffmpeg used by --record (default: ffmpeg on PATH)
+//   --prepare --oot=ROM --mm=ROM      build oot.o2r and mm.o2r without a window, then exit (Prepare.h)
+// Under RecompLauncher (recomplauncher.json), everything the games write goes in the folder RECOMPLAUNCHER_DATA names.
 #include <cwctype>
 
 #include "EngineModule.h"
 #include "FrameRecorder.h"
 #include "NetService.h"
+#include "Prepare.h"
 #include "Screenshot.h"
 
 #include <mergeship/AnchorNet.h>
@@ -165,11 +168,15 @@ const char* EngineKey(int32_t id) {
 // BUG-0084: the games' settings -- their configs, controller binds included -- follow the player to a new folder
 // (each update is a fresh extract): a copy is kept in %APPDATA%\MergeShip2\config, refreshed at every start (the last
 // session's) and exit, and a folder without its own config takes that copy. Test runs (a script set) neither take
-// nor refresh it: their configs are the test's.
+// nor refresh it: their configs are the test's. Neither does a game RecompLauncher starts: it keeps the settings itself.
 void CarryConfigs(bool exiting) {
     static const wchar_t* kFiles[] = { L"shipofharkinian.json", L"2ship2harkinian.json", L"imgui.ini" };
     const wchar_t* appData = _wgetenv(L"APPDATA");
+    const wchar_t* launcher = _wgetenv(L"RECOMPLAUNCHER");
 
+    if ((launcher != nullptr) && (wcscmp(launcher, L"1") == 0)) {
+        return;
+    }
     if ((appData == nullptr) || (getenv("MERGESHIP_TEST_SCRIPT_SOH") != nullptr) ||
         (getenv("MERGESHIP_TEST_SCRIPT_2SHIP") != nullptr)) {
         return;
@@ -754,7 +761,16 @@ int Host::Run(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     // Everything (configs, logs, saves, archives) lives next to mergeship.exe, as with the standalone exes.
-    SetCurrentDirectoryW(ExeDirectory().c_str());
+    // RecompLauncher names a folder of its own for them, which it keeps when it replaces the program's files; the games
+    // still find the files they ship with beside mergeship.exe (Ship::Context::LocateFileAcrossAppDirs).
+    const PrepareRequest prepare = ParsePrepare(); // first: it resolves relative ROM paths
+    const wchar_t* dataDir = _wgetenv(L"RECOMPLAUNCHER_DATA");
+    if ((dataDir == nullptr) || (dataDir[0] == L'\0') || !SetCurrentDirectoryW(dataDir)) {
+        SetCurrentDirectoryW(ExeDirectory().c_str());
+    }
+    if (prepare.wanted) {
+        TerminateProcess(GetCurrentProcess(), RunPrepare(prepare)); // as Host::Exit: the games were never started
+    }
     sLog = _wfopen(L"mergeship-host.log", L"w");
     Options options = ParseOptions(argc, argv);
     Logf("mergeship.exe starting (first engine %s%s)", options.first.c_str(), options.only.empty() ? "" : ", only");

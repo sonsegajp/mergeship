@@ -99,13 +99,27 @@ add_executable(mergeship
     FrameRecorder.h
     NetService.cpp
     NetService.h
+    Prepare.cpp
+    Prepare.h
     Screenshot.cpp
     Screenshot.h
 )
 target_include_directories(mergeship PRIVATE ${MERGESHIP_ROOT}/include)
-target_link_libraries(mergeship PRIVATE libultraship user32 gdi32 ws2_32)
+target_link_libraries(mergeship PRIVATE libultraship user32 gdi32 ws2_32 shell32)
 target_compile_definitions(mergeship PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
                                              SDL_MAIN_HANDLED)
+# --prepare (Prepare.cpp): the games' major versions, which say whether an archive made earlier is still good.
+foreach(_game IN ITEMS "SOH|Shipwright" "2SHIP|2ship2harkinian")
+    string(REPLACE "|" ";" _game "${_game}")
+    list(GET _game 0 _key)
+    list(GET _game 1 _dir)
+    file(STRINGS "${MERGESHIP_ROOT}/${_dir}/CMakeLists.txt" _project REGEX "^project\\(.* VERSION [0-9]+")
+    if(NOT _project MATCHES "VERSION ([0-9]+)")
+        message(FATAL_ERROR "No project version in ${_dir}/CMakeLists.txt")
+    endif()
+    target_compile_definitions(mergeship PRIVATE MERGESHIP_${_key}_MAJOR="${CMAKE_MATCH_1}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MERGESHIP_ROOT}/${_dir}/CMakeLists.txt")
+endforeach()
 # The games run on this thread. Their static tables (e.g. SoH's randomizer location lists) are built in functions
 # with very large frames; 16 MB, as SoH reserves for its ASAN builds, instead of the default 1 MB.
 target_link_options(mergeship PRIVATE /SUBSYSTEM:CONSOLE /DEBUG /STACK:16777216)

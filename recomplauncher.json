@@ -36,7 +36,7 @@
       "role": "game",
       "help": "The US version, N64 or GameCube. Unpack a zipped ROM first.",
       "formats": [{ "type": "file", "extensions": ["z64", "n64", "v64"] }],
-      "check": { "ids": ["NZSE"] },
+      "check": { "n64_id": "ZS" },
       "dumps": [
         { "name": "Majora's Mask (USA)", "size": 33554432, "crc32": "b428d8a7" },
         { "name": "Majora's Mask (USA) (Zelda Collection)", "size": 33554432, "crc32": "b008458f" }

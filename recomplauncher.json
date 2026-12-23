@@ -1,0 +1,144 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "sonsegajp/mergeship",
+
+  "inputs": [
+    {
+      "id": "oot",
+      "label": "Your Ocarina of Time ROM",
+      "role": "game",
+      "help": "The N64 or GameCube version, or Master Quest. Unpack a zipped ROM first.",
+      "formats": [{ "type": "file", "extensions": ["z64", "n64", "v64"] }],
+      "check": { "n64_id": "ZL" },
+      "dumps": [
+        { "name": "Ocarina of Time (Europe) (En,Fr,De)", "size": 33554432, "crc32": "946fd0f7" },
+        { "name": "Ocarina of Time (Europe) (En,Fr,De) (Rev 1)", "size": 33554432, "crc32": "a108f6e3" },
+        { "name": "Ocarina of Time (Europe) (GameCube)", "size": 33554432, "crc32": "3fbd519f" },
+        { "name": "Ocarina of Time - Master Quest (Europe) (En,Fr,De) (Zelda Collection)", "size": 33554432, "crc32": "832d6449" },
+        { "name": "Ocarina of Time - Master Quest (Europe) (GameCube) (Debug)", "size": 67108864, "crc32": "a1d34e08" },
+        { "name": "Ocarina of Time (USA)", "size": 33554432, "crc32": "cd16c529" },
+        { "name": "Ocarina of Time (USA) (Rev 1)", "size": 33554432, "crc32": "3fd2151e" },
+        { "name": "Ocarina of Time (USA) (Rev 2)", "size": 33554432, "crc32": "32120c23" },
+        { "name": "Zelda no Densetsu - Toki no Ocarina (Japan)", "size": 33554432, "crc32": "d423e8b0" },
+        { "name": "Zelda no Densetsu - Toki no Ocarina (Japan) (Rev 1)", "size": 33554432, "crc32": "26e73887" },
+        { "name": "Zelda no Densetsu - Toki no Ocarina (Japan) (Rev 2)", "size": 33554432, "crc32": "2b2721ba" },
+        { "name": "Ocarina of Time (USA) (GameCube)", "size": 33554432, "crc32": "346de3ae" },
+        { "name": "Ocarina of Time - Master Quest (USA) (GameCube)", "size": 33554432, "crc32": "c744c4db" },
+        { "name": "Zelda no Densetsu - Toki no Ocarina GC (Japan) (GameCube)", "size": 33554432, "crc32": "1c6ce8cb" },
+        { "name": "Zelda no Densetsu - Toki no Ocarina (Japan) (GameCube, Zelda Collection)", "size": 33554432, "crc32": "8c5b90c1" },
+        { "name": "Zelda no Densetsu - Toki no Ocarina GC Ura (Japan) (GameCube)", "size": 33554432, "crc32": "122ff261" }
+      ]
+    },
+    {
+      "id": "mm",
+      "label": "Your Majora's Mask ROM",
+      "role": "game",
+      "help": "The US version, N64 or GameCube. Unpack a zipped ROM first.",
+      "formats": [{ "type": "file", "extensions": ["z64", "n64", "v64"] }],
+      "check": { "ids": ["NZSE"] },
+      "dumps": [
+        { "name": "Majora's Mask (USA)", "size": 33554432, "crc32": "b428d8a7" },
+        { "name": "Majora's Mask (USA) (Zelda Collection)", "size": 33554432, "crc32": "b008458f" }
+      ]
+    }
+  ],
+
+  "prepare": {
+    "program": ["mergeship.exe"],
+    "args": ["--prepare", "--oot={input:oot}", "--mm={input:mm}"],
+    "label": "Both games' graphics, sounds and maps from your ROMs",
+    "done": ["{data}/mm.o2r", "{data}/prepared.txt"]
+  },
+
+  "start": { "program": ["mergeship.exe"] },
+
+  "saves": [
+    "{data}/Save",
+    "{data}/saves",
+    "{data}/shipofharkinian.json",
+    "{data}/2ship2harkinian.json"
+  ],
+
+  "config": [{ "format": "json", "file": [{ "path": "{data}/shipofharkinian.json" }] }],
+
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Display Mode",
+      "group": "Display",
+      "choices": [
+        { "label": "Window", "set": { "Window/Fullscreen/Enabled": "false" } },
+        { "label": "Fullscreen", "set": { "Window/Fullscreen/Enabled": "true" } }
+      ],
+      "defaults": { "Window/Fullscreen/Enabled": "false" }
+    },
+    {
+      "id": "fps",
+      "label": "Frame Rate",
+      "group": "Display",
+      "help": "20 is the original.",
+      "choices": [
+        { "label": "Match my display", "set": { "CVars/gSettings/MatchRefreshRate": "1" } },
+        { "label": "20", "set": { "CVars/gSettings/MatchRefreshRate": "0", "CVars/gSettings/InterpolationFPS": "20" } },
+        { "label": "30", "set": { "CVars/gSettings/MatchRefreshRate": "0", "CVars/gSettings/InterpolationFPS": "30" } },
+        { "label": "60", "set": { "CVars/gSettings/MatchRefreshRate": "0", "CVars/gSettings/InterpolationFPS": "60" } },
+        { "label": "120", "set": { "CVars/gSettings/MatchRefreshRate": "0", "CVars/gSettings/InterpolationFPS": "120" } }
+      ],
+      "defaults": { "CVars/gSettings/MatchRefreshRate": "0", "CVars/gSettings/InterpolationFPS": "20" }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "group": "Display",
+      "help": "Removes tearing. Limits the frame rate to your display's.",
+      "choices": [
+        { "label": "On", "set": { "CVars/gSettings/VsyncEnabled": "1" } },
+        { "label": "Off", "set": { "CVars/gSettings/VsyncEnabled": "0" } }
+      ],
+      "defaults": { "CVars/gSettings/VsyncEnabled": "1" }
+    },
+    {
+      "id": "resolution",
+      "label": "Internal Resolution",
+      "group": "Graphics",
+      "help": "What the game draws at, compared with the window. Higher looks smoother and needs a faster graphics card.",
+      "choices": [
+        { "label": "50%", "set": { "CVars/gSettings/InternalResolution": "0.5" } },
+        { "label": "100%", "set": { "CVars/gSettings/InternalResolution": "1.0" } },
+        { "label": "150%", "set": { "CVars/gSettings/InternalResolution": "1.5" } },
+        { "label": "200%", "set": { "CVars/gSettings/InternalResolution": "2.0" } }
+      ],
+      "defaults": { "CVars/gSettings/InternalResolution": "1.0" }
+    },
+    {
+      "id": "msaa",
+      "label": "Anti-aliasing",
+      "group": "Graphics",
+      "help": "Smooths the edges of models.",
+      "choices": [
+        { "label": "Off", "set": { "CVars/gSettings/MSAAValue": "1" } },
+        { "label": "2x", "set": { "CVars/gSettings/MSAAValue": "2" } },
+        { "label": "4x", "set": { "CVars/gSettings/MSAAValue": "4" } },
+        { "label": "8x", "set": { "CVars/gSettings/MSAAValue": "8" } }
+      ],
+      "defaults": { "CVars/gSettings/MSAAValue": "1" }
+    },
+    {
+      "id": "volume",
+      "label": "Master Volume",
+      "group": "Sound",
+      "slider": { "key": "CVars/gSettings/Volume/Master", "min": 0, "max": 100, "step": 5, "format": "%.0f" },
+      "defaults": { "CVars/gSettings/Volume/Master": "40" }
+    }
+  ],
+
+  "folders": {
+    "logs": [{ "path": "{data}/logs" }],
+    "mods": [{ "path": "{data}/mods" }]
+  },
+  "actions": [{ "id": "mods", "label": "Open Mods Folder", "open": "mods" }],
+  "mods": { "stores": { "gamebanana": 16121 }, "loader": "otr" },
+
+  "system": { "windows": { "version": "10" } }
+}

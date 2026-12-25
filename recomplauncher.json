@@ -51,7 +51,7 @@
     "done": ["{data}/mm.o2r", "{data}/prepared.txt"]
   },
 
-  "start": { "program": ["mergeship.exe"] },
+  "start": { "program": ["mergeship.exe"], "opens": "game" },
 
   "saves": [
     "{data}/Save",

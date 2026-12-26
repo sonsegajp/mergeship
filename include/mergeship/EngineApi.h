@@ -229,7 +229,8 @@ typedef void (*MsEngine_Shutdown_Fn)(void);
 typedef void* (*MsEngine_GetContext_Fn)(void);
 /* Optional export (MsHostServices.ExtractRom): extracts the game's ROM archive from romPath into destDir with the
  * module's own extractor. Callable before MsEngine_Init; blocks; progress (may be NULL) is called from the calling
- * thread. Returns 0 on success. */
+ * thread. Returns 0 on success, 2 when the ROM is not one the module supports.
+ * SoH has it too, for mergeship.exe --prepare, which runs both extractors without a window (host/Prepare.h). */
 typedef int32_t (*MsEngine_ExtractRom_Fn)(const char* romPath, const char* destDir,
                                           void (*progress)(void* user, uint64_t done, uint64_t total), void* user);
 

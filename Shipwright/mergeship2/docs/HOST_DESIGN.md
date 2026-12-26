@@ -479,6 +479,13 @@ skips the "Run SoH?" question; `ES_MM` skips the popup and file box; 2Ship's `Ru
 offer honour `MERGESHIP_MM_ROM` too. Failures are logged and the flow continues without the archive. See
 `build\tests\first_run_archives\README.txt`.
 
+**Without a window (RecompLauncher).** `mergeship.exe --prepare --oot=<ROM> --mm=<ROM>` (`host\Prepare.cpp`) builds the
+same archives with the same two extractors (`MsEngine_ExtractRom` of both DLLs) and exits. It writes `prepared.txt` last:
+when that names the games' current major versions and the same ROMs, the next run only prints `Already built`, and it
+doesn't need the ROMs for that. RecompLauncher runs it as `recomplauncher.json` says. It also sets `RECOMPLAUNCHER_DATA`,
+the folder where saves, settings, logs, mods and these archives then go instead of the one with `mergeship.exe`, and
+`RECOMPLAUNCHER=1`, which turns off the copy of the settings in `%APPDATA%\MergeShip2`.
+
 **API.** `MsHostServices.ExtractRom` (appended, `MS_HOST_HAS`) and the optional export `MsEngine_ExtractRom`
 (`MsEngine_ExtractRom_Fn`), resolved by `EngineModule::Load` without failing when absent. `romPath` NULL asks whether
 the engine can extract. 2Ship's export copies only its own extractor files to a temp install folder (the shared

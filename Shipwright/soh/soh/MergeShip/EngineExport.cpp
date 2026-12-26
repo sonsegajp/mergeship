@@ -9,6 +9,11 @@
 #define MS_ENGINE_BUILDING
 #include <mergeship/EngineApi.h>
 
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <thread>
+
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 #include <ship/Context.h>
@@ -22,6 +27,7 @@
 
 #include "soh/OTRGlobals.h"
 #include "soh/CrashHandlerExt.h"
+#include "soh/Extractor/Extract.h"
 #include "soh/MergeShip/MergeShipHost.h"
 #include "soh/MergeShip/MergeShipSettingsSync.h"
 #include "soh/ShipInit.hpp"
@@ -277,6 +283,46 @@ MS_ENGINE_EXPORT void MsEngine_Shutdown(void) {
 
 MS_ENGINE_EXPORT void* MsEngine_GetContext(void) {
     return sContext;
+}
+
+// Builds oot.o2r (oot-mq.o2r from a Master Quest ROM) from an Ocarina of Time ROM with SoH's own extractor, as SoH's
+// first-run flow does (OTRGlobals.cpp, RunExtract), but without a window: mergeship.exe --prepare calls it before
+// MsEngine_Init. The same contract and return codes as 2Ship's (mm/2s2h/MergeShip/EngineExport.cpp).
+MS_ENGINE_EXPORT int32_t MsEngine_ExtractRom(const char* romPath, const char* destDir,
+                                             void (*progress)(void* user, uint64_t done, uint64_t total), void* user) {
+    if ((romPath == nullptr) || (destDir == nullptr)) {
+        return 1;
+    }
+    auto extract = std::make_unique<Extractor>();
+    if (!extract->RunFileStandalone(romPath)) {
+        SPDLOG_ERROR("SoH: {} is not a supported Ocarina of Time ROM (.z64/.n64/.v64)", romPath);
+        return 2;
+    }
+    std::atomic<size_t> count = 0;
+    std::atomic<size_t> total = 0;
+    std::atomic<bool> finished = false;
+    bool success = false;
+    std::thread worker([&]() {
+        try {
+            success = extract->CallTorch(Ship::Context::GetAppBundlePath(), destDir, &count, &total);
+        } catch (const std::exception& e) {
+            SPDLOG_ERROR("SoH: OoT extraction failed: {}", e.what());
+        } catch (...) {
+            SPDLOG_ERROR("SoH: OoT extraction failed");
+        }
+        finished = true;
+    });
+    while (!finished) {
+        if (progress != nullptr) {
+            progress(user, count, total);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    worker.join();
+    if (progress != nullptr) {
+        progress(user, count, total);
+    }
+    return success ? 0 : 4;
 }
 
 } // extern "C"

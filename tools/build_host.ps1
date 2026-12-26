@@ -183,7 +183,8 @@ $required = @(
     # The ports' own archives (fonts, shaders, custom textures; mergeship2.o2r: soh_fd's extra sounds, icons, meshes).
     (Join-Path $build 'host-soh\soh\soh.o2r'),          # GenerateSohOtr
     (Join-Path $build 'host-soh\soh\mergeship2.o2r'),   # GenerateMergeShip2Otr, chained by GenerateSohOtr
-    (Join-Path $build 'host-2ship\mm\2ship.o2r')        # Generate2ShipOtr
+    (Join-Path $build 'host-2ship\mm\2ship.o2r'),       # Generate2ShipOtr
+    (Join-Path $root 'recomplauncher.json')             # what RecompLauncher reads: keep it beside mergeship.exe
 )
 $optional = @(
     (Join-Path $lusOut 'mergeship.pdb'), (Join-Path $lusOut 'libultraship.pdb'),

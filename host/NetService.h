@@ -6,6 +6,7 @@
 #include <mergeship/AnchorNet.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -35,6 +36,11 @@ class NetService {
     void SetActiveEngine(int32_t engineId);
     MsNetStatus Status();
     void Shutdown();
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // Browser, single-threaded (no network thread): the host calls this every animation frame. It never waits:
+    // connecting, sending and receiving each go as far as the socket allows right now.
+    void Step();
+#endif
 
     // MsHostNet
     int32_t Connect(const char* address, uint16_t port, const char* hello, uint32_t helloLength);
@@ -92,6 +98,16 @@ class NetService {
     uintptr_t mSocket; // SOCKET
     std::string mReceived;
     bool mWsaStarted = false;
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // Step's state
+    bool mConnecting = false;
+    uint32_t mStepGeneration = 0;
+    std::string mStepAddress;
+    uint16_t mStepPort = 0;
+    std::chrono::steady_clock::time_point mConnectStarted;
+    std::chrono::steady_clock::time_point mNextAttempt;
+    std::chrono::milliseconds mBackoff{ 500 };
+#endif
 };
 
 } // namespace MergeShipHost

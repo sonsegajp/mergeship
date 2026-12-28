@@ -226,7 +226,7 @@ void Anchor::HandlePacket_GiveItem(nlohmann::json payload) {
             Rando::Item& rItem = Rando::StaticData::RetrieveItem((RandomizerGet)getItemEntry.getItemId);
             Notification::Emit({
                 // MergeShip2 (BUG-0090): the item's own icon when it has no custom one (MM's items too)
-                .itemIcon = rItem.HasCustomIcon() ? rItem.GetCustomIcon()
+                .itemIcon = rItem.HasCustomIcon() ? MergeShip_NotificationIconPath(rItem.GetCustomIcon())
                                                   : MergeShip_NotificationIcon(rItem.GetGIEntry_Copy().itemId),
                 .prefix = client.name,
                 .message = "found",

@@ -474,7 +474,18 @@ void EnWood02_Update(Actor* thisx, PlayState* play2) {
 }
 
 void EnWood02_Draw(Actor* thisx, PlayState* play) {
+    // MergeShip2: the opaque trunks and translucent crowns share one height profile. Loose leaves
+    // keep their own falling animation. MM and Hyrule use the same object_wood02 tree and bush models.
+    static const f32 sSway[][4] = {
+        { 5.0f, 1.0f / 480.0f, 0.0f, 0.0f },    // conical tree
+        { 6.0f, 1.0f / 660.0f, 0.0f, 0.0f },    // oval tree
+        { 5.0f, 1.0f / 663.0f, -70.0f, 0.0f },  // mature tree
+        { 2.6f, 1.0f / 155.0f, -102.0f, 0.0f }, // green bush
+        { 2.2f, 1.0f / 123.0f, -62.0f, 0.0f },  // dark bush
+    };
     EnWood02* this = (EnWood02*)thisx;
+    s32 model = this->drawType & 0xF;
+    const f32* sway = sSway[MIN(model, WOOD_DRAW_4)];
     GraphicsContext* gfxCtx = play->state.gfxCtx;
     u8 red;
     u8 green;
@@ -504,17 +515,17 @@ void EnWood02_Draw(Actor* thisx, PlayState* play) {
         gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, red, green, blue, 127);
 
         Gfx_DrawDListOpa(play, object_wood02_DL_000700);
-    } else if (D_808C4D70[this->drawType & 0xF] != NULL) {
-        Gfx_DrawDListOpa(play, D_808C4D54[this->drawType & 0xF]);
+    } else if (D_808C4D70[model] != NULL) {
+        Gfx_MergeShipDrawPlantOpa(play, D_808C4D54[model], sway);
 
         gDPSetEnvColor(POLY_XLU_DISP++, red, green, blue, 0);
         MATRIX_FINALIZE_AND_LOAD(POLY_XLU_DISP++, gfxCtx);
-        gSPDisplayList(POLY_XLU_DISP++, D_808C4D70[this->drawType & 0xF]);
+        Gfx_MergeShipDrawPlant(&POLY_XLU_DISP, D_808C4D70[model], sway);
     } else {
         Gfx_SetupDL25_Xlu(gfxCtx);
 
         MATRIX_FINALIZE_AND_LOAD(POLY_XLU_DISP++, gfxCtx);
-        gSPDisplayList(POLY_XLU_DISP++, D_808C4D54[this->drawType & 0xF]);
+        Gfx_MergeShipDrawPlant(&POLY_XLU_DISP, D_808C4D54[model], sway);
     }
 
     CLOSE_DISPS(gfxCtx);

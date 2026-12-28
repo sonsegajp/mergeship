@@ -217,6 +217,24 @@ void Lights_BindAll(Lights* lights, LightNode* listHead, Vec3f* refPos, PlayStat
         Lights_BindPointWithReference,
     };
 
+    // MergeShip2: keep native lighting for lamps outside the screen pass's twelve slots. The original
+    // light list also feeds glows and game logic, so filter only while binding the drawn world's lights.
+    if (Play_MergeShipLampsOn()) {
+        s32 positional = refPos == NULL && lights->enablePosLights == 1;
+        for (; listHead != NULL; listHead = listHead->next) {
+            LightInfo* info = listHead->info;
+            if (info->type != LIGHT_DIRECTIONAL && Play_MergeShipLampIsDrawn(info)) {
+                continue;
+            }
+            if (positional) {
+                sBindFuncs[info->type](lights, &info->params, play);
+            } else {
+                sBindFuncsLegacy[info->type](lights, &info->params, refPos);
+            }
+        }
+        return;
+    }
+
     if (listHead != NULL) {
         if ((refPos == NULL) && (lights->enablePosLights == 1)) {
             do {

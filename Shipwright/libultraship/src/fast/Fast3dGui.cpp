@@ -277,6 +277,15 @@ void Fast3dGui::RefreshImGuiGamepads() {
 }
 
 void Fast3dGui::ImGuiRenderDrawData(ImDrawData* data) {
+#ifdef __EMSCRIPTEN__
+    // MergeShip2 (browser): nothing on screen, nothing to do. The OpenGL backend saves and restores ~20 pieces of GL
+    // state around every call (glGetIntegerv / glIsEnabled), and in WebGL each of those is a synchronous query: at one
+    // call per drawn frame on a 144 Hz display they took a third of the page's time, the game lagged and the audio,
+    // topped up between frames on the same thread, broke up (Termina worst).
+    if (data == nullptr || data->CmdListsCount == 0 || data->TotalVtxCount == 0) {
+        return;
+    }
+#endif
     switch (mImpl.Backend) {
 #ifdef ENABLE_OPENGL
         case WindowBackend::FAST3D_SDL_OPENGL:

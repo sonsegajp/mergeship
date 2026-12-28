@@ -809,6 +809,11 @@ void Camera_UpdateInterface(s16 flags) {
     }
 }
 
+// MergeShip2 (BUG-0182): the HUD the active camera setting asks for (0x32 = all of it).
+s32 Camera_GetInterfaceAlpha(void) {
+    return sCameraInterfaceAlpha;
+}
+
 Vec3f* Camera_BGCheckCorner(Vec3f* dst, Vec3f* linePointA, Vec3f* linePointB, CamColChk* pointAColChk,
                             CamColChk* pointBColChk) {
     Vec3f closestPoint;

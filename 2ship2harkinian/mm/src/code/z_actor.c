@@ -111,6 +111,10 @@ void ActorShape_Init(ActorShape* actorShape, f32 yOffset, ActorShadowFunc shadow
 }
 
 void ActorShadow_Draw(Actor* actor, Lights* lights, PlayState* play, Gfx* dlist, Color_RGBA8* color) {
+    // MergeShip2: skip only the stock shadow geometry. The callers still update floor contact and footprints.
+    if (Play_MergeShipShadowsOn()) {
+        return;
+    }
     if (actor->floorPoly != NULL) {
         f32 dy = actor->world.pos.y - actor->floorHeight;
 
@@ -191,6 +195,11 @@ void ActorShadow_DrawFoot(PlayState* play, Light* light, MtxF* arg2, s32 lightNu
     s16 sp58;
     f32 dir2;
     f32 dir0;
+
+    // MergeShip2: MM's feet-floor flags also drive player actions. Keep their update in ActorShadow_DrawFeet.
+    if (Play_MergeShipShadowsOn()) {
+        return;
+    }
 
     OPEN_DISPS(play->state.gfxCtx);
 
@@ -2995,7 +3004,15 @@ void Actor_Draw(PlayState* play, Actor* actor) {
     }
 
     if (GameInteractor_ShouldActorDraw(actor)) {
+        // MergeShip2: the moon is opaque scenery in MM. It must not block its own light over Clock Town.
+        s32 skipMoon = actor->id == ACTOR_EN_FALL && Play_MergeShipShadowsOn() && Play_MergeShipIsMoon(actor);
+        if (skipMoon) {
+            Gfx_MergeShipReg(POLY_OPA_DISP++, 11, 1);
+        }
         actor->draw(actor, play);
+        if (skipMoon) {
+            Gfx_MergeShipReg(POLY_OPA_DISP++, 11, 0);
+        }
         GameInteractor_ExecuteOnActorDraw(actor);
     }
 
@@ -5169,6 +5186,19 @@ void Gfx_DrawDListOpa(PlayState* play, Gfx* dlist) {
     POLY_OPA_DISP = &dl[3];
 
     CLOSE_DISPS(play->state.gfxCtx);
+}
+
+// MergeShip2: keep the usual setup and interpolated model matrix. Only the plant itself is in the wind.
+void Gfx_MergeShipDrawPlantOpa(PlayState* play, const void* model, const f32* sway) {
+    if (gMergeShipGrassWind) {
+        OPEN_DISPS(play->state.gfxCtx);
+        gSPDisplayList(POLY_OPA_DISP++, gSetupDLs[SETUPDL_25]);
+        MATRIX_FINALIZE_AND_LOAD(POLY_OPA_DISP++, play->state.gfxCtx);
+        Gfx_MergeShipDrawPlant(&POLY_OPA_DISP, model, sway);
+        CLOSE_DISPS(play->state.gfxCtx);
+    } else {
+        Gfx_DrawDListOpa(play, (Gfx*)model);
+    }
 }
 
 /**

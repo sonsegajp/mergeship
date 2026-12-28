@@ -56,12 +56,6 @@ static void RegisterMergeShipHostMenu() {
     // Anchor (Network menu): one connection for both worlds (include/mergeship/AnchorNet.h). The same options are on
     // the Anchor page; these are the Mergeship menu's copies.
     mBenMenu->AddWidget(path, "Anchor Across the Worlds", WIDGET_SEPARATOR_TEXT);
-    mBenMenu->AddWidget(path, "Anchor: Share the Connection Between Worlds", WIDGET_CVAR_CHECKBOX)
-        .CVar(MS_CVAR_ANCHOR_SHARED_CONNECTION)
-        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
-            "Termina and Hyrule share one Anchor connection: going through the door never leaves the room, and the "
-            "world you are not in keeps receiving its items and flags. Takes effect the next time Anchor is "
-            "enabled."));
     mBenMenu->AddWidget(path, "Anchor: Items From the Other World", WIDGET_CVAR_CHECKBOX)
         .CVar(MS_CVAR_ANCHOR_CROSS_WORLD_ITEMS)
         .Options(CheckboxOptions().DefaultValue(true).Tooltip(

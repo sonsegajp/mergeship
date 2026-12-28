@@ -23,6 +23,7 @@
 
 #include <fast/Fast3dGui.h>
 #include <fast/Fast3dWindow.h>
+#include <mergeship/ModFinder.hpp> // MergeShip2: Settings -> Mod Finder
 
 extern "C" {
 #include "z64.h"
@@ -781,6 +782,14 @@ void BenMenu::AddSettings() {
         .WindowName("Mod Menu")
         .HideInSearch(true)
         .Options(ButtonOptions().Tooltip("Enables the separate Mod Menu Window."));
+
+    // MergeShip2: the Mod Finder (GameBanana's mods, installed for you: include/mergeship/ModFinder.hpp)
+    path.sidebarName = "Mod Finder";
+    path.column = SECTION_COLUMN_1;
+    AddSidebarEntry("Settings", path.sidebarName, 1);
+    AddWidget(path, "Mod Finder##MergeShipModFinder", WIDGET_CUSTOM)
+        .HideInSearch(true)
+        .CustomFunction([](WidgetInfo& info) { MergeShip::ModFinder::Draw(); });
 }
 int32_t motionBlurStrength;
 

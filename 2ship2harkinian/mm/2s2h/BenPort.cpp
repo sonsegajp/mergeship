@@ -1,4 +1,7 @@
 #include "BenPort.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 #include <mergeship/AssetArchive.h>
 #include "MergeShip/MergeShipAssets.h"
 #include <iostream>
@@ -891,6 +894,44 @@ void OTRAudio_Thread() {
     }
 }
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+// MergeShip2 (browser, single-threaded: Discord's Activity frame has no SharedArrayBuffer): no audio thread. Termina's
+// audio is made exactly as Hyrule's is in the browser (SoH OTRGlobals.cpp OTRAudio_WebPump, line for line): batches of
+// R_UPDATE_RATE blocks, 528 or 544 samples by a running sample debt (32000/60 on average), made only while the
+// device's queue has room for a whole batch, from the game frame (Graph_ProcessGfxCommands) and from every interpolated
+// frame between game frames (BenPort_WebDrawInterpolated).
+#define MS_WEB_SAMPLES_MID 544
+static void OTRAudio_WebPump() {
+    if (!audio.running) {
+        audio.processing = false;
+        return;
+    }
+    static int32_t sample_debt_thirds = 0;
+    auto produce_next_batch = [&]() {
+        u32 num_audio_samples = sample_debt_thirds > 0 ? MS_WEB_SAMPLES_MID : SAMPLES_LOW;
+        sample_debt_thirds += (1600 - 3 * (int32_t)num_audio_samples) * AUDIO_FRAMES_PER_UPDATE;
+        const u32 total_frames = num_audio_samples * AUDIO_FRAMES_PER_UPDATE;
+        const u32 total_samples = total_frames * NUM_AUDIO_CHANNELS;
+        static s16 audio_buffer[SAMPLES_HIGH * NUM_AUDIO_CHANNELS * 3];
+        for (int i = 0; i < AUDIO_FRAMES_PER_UPDATE; i++) {
+            AudioMgr_CreateNextAudioBuffer(audio_buffer + i * (num_audio_samples * NUM_AUDIO_CHANNELS),
+                                           num_audio_samples);
+        }
+        AudioPlayer_Play(reinterpret_cast<u8*>(audio_buffer), total_samples * sizeof(int16_t));
+    };
+    if (AudioPlayer_Buffered() + MS_WEB_SAMPLES_MID * AUDIO_FRAMES_PER_UPDATE <= AudioPlayer_GetDesiredBuffered()) {
+        produce_next_batch();
+    }
+    while (AudioPlayer_Buffered() < AudioPlayer_GetDesiredBuffered()) {
+        if (AudioPlayer_Buffered() + MS_WEB_SAMPLES_MID * AUDIO_FRAMES_PER_UPDATE > AudioPlayer_GetDesiredBuffered()) {
+            break;
+        }
+        produce_next_batch();
+    }
+    audio.processing = false;
+}
+#endif
+
 // C->C++ Bridge
 extern "C" void OTRAudio_Init() {
     // Precache all our samples, sequences, etc...
@@ -898,7 +939,9 @@ extern "C" void OTRAudio_Init() {
 
     if (!audio.running) {
         audio.running = true;
+#if !(defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
         audio.thread = std::thread(OTRAudio_Thread);
+#endif
     }
 }
 
@@ -917,7 +960,9 @@ extern "C" void OTRAudio_Exit() {
     audio.cv_to_thread.notify_all();
 
     // Wait until the audio thread quit
-    audio.thread.join();
+    if (audio.thread.joinable()) { // (MergeShip2: none in the browser's single-threaded build)
+        audio.thread.join();
+    }
     for (size_t i = 0; i < gSequenceMapSize; i++) {
         free(gSequenceMap[i]);
     }
@@ -1221,6 +1266,27 @@ extern "C" void Graph_StartFrame() {
 }
 
 // Interpolated frames of a tick are evenly spaced numerators time+step, time+2*step, ... over denom.
+#ifdef __EMSCRIPTEN__
+// MergeShip2 (browser): a frame on a page is shown only when the page hands control back to the browser, so the
+// interpolated frames of a game frame can't be drawn back to back (the page would show only the last). The first is
+// drawn with the game frame; the rest wait here, one per animation frame (MsEngine_DrawInterpolated, which the host,
+// host/main_web.cpp, calls between game frames at the display's rate). As SoH's OTRGlobals.cpp.
+static struct {
+    Gfx* commands = nullptr;
+    int time = 0, step = 0, denom = 1, left = 0;
+} sWebInterpolation;
+#endif
+
+static void DrawInterpolatedFrame(Fast::Fast3dWindow* wnd, Fast::Interpreter* intp, Gfx* Commands, int& time,
+                                  int step, int denom) {
+    time += step;
+    std::unordered_map<Mtx*, MtxF> mtx_replacements =
+        (time == denom) ? std::unordered_map<Mtx*, MtxF>() : FrameInterpolation_Interpolate((float)time / denom);
+    intp->mInterpolationT = (float)time / denom;
+    wnd->DrawAndRunGraphicsCommands(Commands, mtx_replacements);
+    intp->mInterpolationIndex++;
+}
+
 void RunCommands(Gfx* Commands, int time, int step, int denom, int count) {
     auto wnd = std::dynamic_pointer_cast<Fast::Fast3dWindow>(OTRGlobals::Instance->context->GetWindow());
 
@@ -1237,16 +1303,44 @@ void RunCommands(Gfx* Commands, int time, int step, int denom, int count) {
     UIWidgets::Colors themeColor =
         static_cast<UIWidgets::Colors>(CVarGetInteger("gSettings.Menu.Theme", UIWidgets::Colors::LightBlue));
     ImGui::PushStyleColor(ImGuiCol_TitleBgActive, UIWidgets::ColorValues.at(themeColor));
-    for (int i = 0; i < count; i++) {
-        time += step;
-        std::unordered_map<Mtx*, MtxF> mtx_replacements =
-            (time == denom) ? std::unordered_map<Mtx*, MtxF>() : FrameInterpolation_Interpolate((float)time / denom);
-        intp->mInterpolationT = (float)time / denom;
-        wnd->DrawAndRunGraphicsCommands(Commands, mtx_replacements);
-        intp->mInterpolationIndex++;
+#ifdef __EMSCRIPTEN__
+    if (count > 0) {
+        DrawInterpolatedFrame(wnd.get(), intp, Commands, time, step, denom);
     }
+    sWebInterpolation = { Commands, time, step, denom, count - 1 };
+#else
+    for (int i = 0; i < count; i++) {
+        DrawInterpolatedFrame(wnd.get(), intp, Commands, time, step, denom);
+    }
+#endif
     ImGui::PopStyleColor();
 }
+
+#ifdef __EMSCRIPTEN__
+// -> 1 when it drew the next interpolated frame of the last game frame, 0 when there is none left
+extern "C" int BenPort_WebDrawInterpolated(void) {
+    if (sWebInterpolation.left <= 0 || sWebInterpolation.commands == nullptr) {
+        return 0;
+    }
+    auto wnd = std::dynamic_pointer_cast<Fast::Fast3dWindow>(OTRGlobals::Instance->context->GetWindow());
+    if (wnd == nullptr) {
+        return 0;
+    }
+    wnd->HandleEvents();
+    auto intp = wnd->GetInterpreterWeak().lock().get();
+    UIWidgets::Colors themeColor =
+        static_cast<UIWidgets::Colors>(CVarGetInteger("gSettings.Menu.Theme", UIWidgets::Colors::LightBlue));
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, UIWidgets::ColorValues.at(themeColor));
+    DrawInterpolatedFrame(wnd.get(), intp, sWebInterpolation.commands, sWebInterpolation.time, sWebInterpolation.step,
+                          sWebInterpolation.denom);
+    ImGui::PopStyleColor();
+    sWebInterpolation.left--;
+#if !defined(__EMSCRIPTEN_PTHREADS__)
+    OTRAudio_WebPump(); // (no audio thread: keep the buffer topped up between game frames too, as Hyrule's)
+#endif
+    return 1;
+}
+#endif
 
 // C->C++ Bridge
 extern "C" void Graph_ProcessGfxCommands(Gfx* commands) {
@@ -1256,6 +1350,9 @@ extern "C" void Graph_ProcessGfxCommands(Gfx* commands) {
     }
 
     audio.cv_to_thread.notify_one();
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    OTRAudio_WebPump(); // (no audio thread: the frame's batch, made here)
+#endif
     int target_fps = OTRGlobals::Instance->GetInterpolationFPS();
     static int last_fps;
     static int last_update_rate;
@@ -1822,8 +1919,21 @@ extern "C" int ResourceMgr_OTRSigCheck(char* imgData) {
     uintptr_t i = (uintptr_t)(imgData);
 
     // if (i == 0xD9000000 || i == 0xE7000000 || (i & 1) == 1)
+#ifdef __EMSCRIPTEN__
+    // MergeShip2 (browser): the other game's asset names (OOT_ASSET("...") / MM_ASSET("...") literals) can sit at odd
+    // addresses in WebAssembly, and an odd address was never taken as a name: gSPDisplayList then put the name itself
+    // in the display list, the renderer ran its characters as commands and the page died (Hyrule's get-item models in
+    // Termina: Nocturne of Shadow from a randomizer bush). Linear memory is readable everywhere below its size, so an
+    // odd address (an N64 segmented one too) is just looked at.
+    if ((i & 1) == 1) {
+        if ((i < 0x10000) || (i + 7 > (uintptr_t)__builtin_wasm_memory_size(0) * 65536u)) {
+            return 0;
+        }
+    }
+#else
     if ((i & 1) == 1)
         return 0;
+#endif
 
     // if ((i & 0xFF000000) != 0xAB000000 && (i & 0xFF000000) != 0xCD000000 && i != 0) {
     if (i != 0) {
@@ -2338,7 +2448,32 @@ extern "C" int AudioPlayer_GetDesiredBuffered(void) {
     return AudioPlayerGetDesiredBuffered();
 }
 
+// MergeShip2 (tests): MERGESHIP_AUDIO_DUMP=<file> writes everything Termina sends to the audio device (16-bit stereo,
+// 32 kHz, the first 40 seconds) for comparing the browser build's sound with the PC's.
+static void MergeShip_AudioDump(const uint8_t* buf, uint32_t len) {
+    static FILE* sFile = nullptr;
+    static bool sChecked = false;
+    static size_t sWritten = 0;
+    if (!sChecked) {
+        sChecked = true;
+        const char* path = getenv("MERGESHIP_AUDIO_DUMP");
+        sFile = (path != nullptr && path[0] != '\0') ? fopen(path, "wb") : nullptr;
+    }
+    if (sFile == nullptr) {
+        return;
+    }
+    fwrite(buf, 1, len, sFile);
+    sWritten += len;
+    if (sWritten >= 32000u * 4u * 40u) {
+        fclose(sFile);
+        sFile = nullptr;
+    } else {
+        fflush(sFile);
+    }
+}
+
 extern "C" void AudioPlayer_Play(const uint8_t* buf, uint32_t len) {
+    MergeShip_AudioDump(buf, len);
     AudioPlayerPlayFrame(buf, len);
 }
 

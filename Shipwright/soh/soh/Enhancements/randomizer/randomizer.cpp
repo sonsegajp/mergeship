@@ -1020,6 +1020,11 @@ RandomizerCheck Randomizer::GetCheckFromRandomizerInf(RandomizerInf randomizerIn
 }
 
 std::thread randoThread;
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+namespace SohGui {
+bool SkullKid_GenerateSeed(const std::string& seed, void (*done)(bool)); // SohMenuMergeShip.cpp
+}
+#endif
 
 void GenerateRandomizerImgui(std::string seed = "") {
     auto ctx = Rando::Context::GetInstance();
@@ -1077,7 +1082,17 @@ bool GenerateRandomizer(std::string seed /*= ""*/) {
     }
     WaitForRandoGeneration();
     randoGenerating = true;
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // MergeShip2 (browser, single-threaded): Skull Kid makes the seed with these settings and the game loads it
+    // (SohMenuMergeShip.cpp). Generated here it froze the page for minutes (one thread; ~30 s on PC).
+    if (SohGui::SkullKid_GenerateSeed(seed, [](bool) { randoGenerating = false; })) {
+        return true;
+    }
+    randoGenerating = false;
+    return false;
+#else
     randoThread = std::thread(&GenerateRandomizerImgui, seed);
+#endif
     return true;
 }
 

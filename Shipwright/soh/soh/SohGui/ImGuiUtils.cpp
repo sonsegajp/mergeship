@@ -249,6 +249,13 @@ const char* MergeShip_NotificationIcon(uint32_t itemId) {
     if ((strncmp(path, "__OTR__mm/", 10) == 0) && !MergeShip_IsMajorasMaskMounted()) {
         return nullptr; // without mm.o2r the icon does not exist (loading it would crash)
     }
+    return MergeShip_NotificationIconPath(path);
+}
+
+const char* MergeShip_NotificationIconPath(const char* path) {
+    if ((path == nullptr) || (path[0] == '\0')) {
+        return nullptr;
+    }
     auto gui = std::dynamic_pointer_cast<Fast::Fast3dGui>(Ship::Context::GetRawInstance()->GetWindow()->GetGui());
     if ((gui != nullptr) && !gui->HasTextureByName(path)) {
         gui->LoadGuiTexture(path, path, "", ImVec4(1, 1, 1, 1));

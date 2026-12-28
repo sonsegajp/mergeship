@@ -32,6 +32,9 @@
 #include "2s2h/MergeShip/MergeShipHost.h"
 #include "2s2h/MergeShip/MergeShipSettingsSync.h"
 #include "2s2h/ShipInit.hpp"
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#include "2s2h/Network/Anchor/Anchor.h" // (browser: the Anchor link stepped per frame)
+#endif
 #include <mergeship/MenuMirror.hpp> // BUG-0096: each menu shows the other game's settings
 
 #ifndef LUS_ABI_ID
@@ -56,7 +59,14 @@ extern "C" uint8_t __osMaxControllers = 4; // MAXCONTROLLERS
 
 namespace {
 constexpr int32_t kResumeInputBlockId = 0x4D53; // 'MS'
+#ifdef __EMSCRIPTEN__
+// MergeShip2 (browser): the shared player's target while Termina runs, as Hyrule's (~128 ms). The page tops the queue
+// up only once per animation frame (BenPort.cpp OTRAudio_WebPump, one thread for everything), and ~50 ms ran dry at
+// Termina's 16-22 game frames a second: its sound came out broken and uneven while Hyrule's was fine.
+constexpr int32_t kDesiredBuffered = 4096;
+#else
 constexpr int32_t kDesiredBuffered = 1680;      // OTRGlobals::Initialize's InitAudio
+#endif
 
 const MsHostServices* sHost = nullptr;
 Ship::Context* sContext = nullptr;
@@ -157,6 +167,12 @@ MS_ENGINE_EXPORT int32_t MsEngine_Init(const MsHostServices* host, int32_t argc,
 }
 
 MS_ENGINE_EXPORT int32_t MsEngine_RunFrame(void) {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // (browser, single-threaded: no link thread; the host connection's packets for this engine are taken here)
+    if (Anchor::Instance != nullptr) {
+        Anchor::Instance->HostLinkStep();
+    }
+#endif
     // An arrival from Hyrule replaces the game state before the frame (MergeShipHost.cpp); then the test script.
     MergeShipHost_BeforeFrame();
     MergeShipHostTest_Frame();
@@ -171,6 +187,15 @@ MS_ENGINE_EXPORT int32_t MsEngine_RunFrame(void) {
     // The Clock Tower's passage asked the host for a transfer during this frame.
     return MergeShipHost_TakeTransferRequested() ? MS_FRAME_TRANSFER : MS_FRAME_RUNNING;
 }
+
+#ifdef __EMSCRIPTEN__
+// The browser host (host/main_web.cpp) draws the interpolated frames of the last game frame one per animation frame
+// (BenPort.cpp RunCommands): -> 1 when one was drawn, 0 when none is left (the host runs the next game frame).
+extern "C" int BenPort_WebDrawInterpolated(void);
+MS_ENGINE_EXPORT int32_t MsEngine_DrawInterpolated(void) {
+    return sActive ? BenPort_WebDrawInterpolated() : 0;
+}
+#endif
 
 MS_ENGINE_EXPORT void MsEngine_Suspend(void) {
     if (!sActive) {
@@ -310,7 +335,7 @@ MS_ENGINE_EXPORT int32_t MsEngine_ExtractRom(const char* romPath, const char* de
     std::atomic<size_t> total = 0;
     std::atomic<bool> finished = false;
     bool threw = false;
-    std::thread worker([&]() {
+    auto work = [&]() {
         try {
             extract->CallZapd(install.string(), destDir, &count, &total);
         } catch (const std::exception& e) {
@@ -321,7 +346,11 @@ MS_ENGINE_EXPORT int32_t MsEngine_ExtractRom(const char* romPath, const char* de
             SPDLOG_ERROR("2Ship: MM extraction failed");
         }
         finished = true;
-    });
+    };
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    work(); // (browser, single-threaded: the page shows "building" and waits)
+#else
+    std::thread worker(work);
     while (!finished) {
         if (progress != nullptr) {
             progress(user, count, total);
@@ -329,6 +358,7 @@ MS_ENGINE_EXPORT int32_t MsEngine_ExtractRom(const char* romPath, const char* de
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     worker.join();
+#endif
     if (progress != nullptr) {
         progress(user, count, total);
     }

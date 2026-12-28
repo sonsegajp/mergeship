@@ -158,7 +158,11 @@ void NetService::Init(const std::vector<int32_t>& engines, LogFn log) {
     mWsaStarted = true;
 #endif
     sInstance = this;
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // (browser, single-threaded: Step, every animation frame, does the network thread's work)
+#else
     mThread = std::thread(&NetService::Run, this);
+#endif
 }
 
 void NetService::Shutdown() {
@@ -173,6 +177,9 @@ void NetService::Shutdown() {
     if (mThread.joinable()) {
         mThread.join();
     }
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    CloseSocket("mergeship is exiting");
+#endif
     if (sInstance == this) {
         sInstance = nullptr;
     }
@@ -613,5 +620,189 @@ void NetService::Run() {
 
     CloseSocket("mergeship.exe is exiting");
 }
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+// ---- single-threaded (browser): the network thread's loop as one step per animation frame ---------------------------
+//
+// Emscripten's sockets are WebSockets (the page's Module.websocket.url: the bridge on this site to Anchor's server):
+// a connect only starts here, and the socket turns writable when the WebSocket is open. Nothing here waits.
+
+void NetService::Step() {
+    if (mQuit) {
+        return;
+    }
+    using SteadyClock = std::chrono::steady_clock;
+    const auto now = SteadyClock::now();
+    bool wanted;
+    uint32_t generation;
+    std::string address;
+    uint16_t port;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        wanted = mWanted;
+        generation = mWantGeneration;
+        address = mAddress;
+        port = mPort;
+    }
+    if (!wanted || ((SOCKET)mSocket != INVALID_SOCKET && generation != mStepGeneration)) {
+        if ((SOCKET)mSocket != INVALID_SOCKET) {
+            mConnecting = false;
+            CloseSocket("left the room");
+        }
+        if (!wanted) {
+            mBackoff = std::chrono::milliseconds(500);
+            mNextAttempt = now;
+            return;
+        }
+    }
+
+    if ((SOCKET)mSocket == INVALID_SOCKET) {
+        if (now < mNextAttempt) {
+            return;
+        }
+        auto retryLater = [&]() {
+            mNextAttempt = now + mBackoff;
+            mBackoff = std::min(mBackoff * 2, std::chrono::milliseconds(5000));
+        };
+        addrinfo hints = {};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_protocol = IPPROTO_TCP;
+        addrinfo* found = nullptr;
+        const std::string service = std::to_string(port);
+        if (getaddrinfo(address.c_str(), service.c_str(), &hints, &found) != 0 || found == nullptr) {
+            Logf("net: cannot resolve %s", address.c_str());
+            retryLater();
+            return;
+        }
+        SOCKET s = socket(found->ai_family, found->ai_socktype, found->ai_protocol);
+        if (s != INVALID_SOCKET) {
+            fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+            if (connect(s, found->ai_addr, (int)found->ai_addrlen) == SOCKET_ERROR && !MS_WOULD_BLOCK()) {
+                closesocket(s);
+                s = INVALID_SOCKET;
+            }
+        }
+        freeaddrinfo(found);
+        if (s == INVALID_SOCKET) {
+            Logf("net: cannot start a connection to %s:%u", address.c_str(), port);
+            retryLater();
+            return;
+        }
+        mSocket = (uintptr_t)s;
+        mConnecting = true;
+        mConnectStarted = now;
+        mStepGeneration = generation;
+        mStepAddress = address;
+        mStepPort = port;
+        return;
+    }
+
+    const SOCKET s = (SOCKET)mSocket;
+    if (mConnecting) {
+        fd_set readable, writable;
+        FD_ZERO(&readable);
+        FD_ZERO(&writable);
+        FD_SET(s, &readable);
+        FD_SET(s, &writable);
+        timeval none = { 0, 0 };
+        const int ready = select((int)s + 1, &readable, &writable, nullptr, &none);
+        const bool open = ready > 0 && FD_ISSET(s, &writable);
+        const bool closed = ready < 0 || (ready > 0 && !open && FD_ISSET(s, &readable));
+        if (!open) {
+            if (closed || now - mConnectStarted > std::chrono::seconds(10)) {
+                Logf("net: connecting to %s:%u failed%s", mStepAddress.c_str(), mStepPort,
+                     closed ? "" : " (timed out)");
+                closesocket(s);
+                mSocket = (uintptr_t)INVALID_SOCKET;
+                mConnecting = false;
+                mNextAttempt = now + mBackoff;
+                mBackoff = std::min(mBackoff * 2, std::chrono::milliseconds(5000));
+            }
+            return;
+        }
+        mConnecting = false;
+        mBackoff = std::chrono::milliseconds(500);
+        std::string hello;
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            hello = mHello;
+            mOutbox.clear(); // anything queued was for a connection that is gone
+        }
+        mReceived.clear();
+        const uint32_t id = ++mConnectionId;
+        if (id > 1) {
+            mReconnects++;
+        }
+        mConnected = true;
+        Logf("net: Anchor connected to %s:%u (connection %u%s)", mStepAddress.c_str(), mStepPort, id,
+             id > 1 ? ", a reconnect" : "");
+        if (!hello.empty()) {
+            hello.push_back('\0');
+            if (!SendAll(s, hello.data(), hello.size())) {
+                CloseSocket("sending the hello failed");
+                return;
+            }
+            mPacketsOut++;
+        }
+    }
+
+    std::deque<std::string> outgoing;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        outgoing.swap(mOutbox);
+    }
+    for (std::string& packet : outgoing) {
+        packet.push_back('\0');
+        if (!SendAll(s, packet.data(), packet.size())) {
+            CloseSocket("send failed");
+            return;
+        }
+        mPacketsOut++;
+    }
+
+    char chunk[64 * 1024];
+    for (int reads = 0; reads < 64; reads++) {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(s, &readable);
+        timeval none = { 0, 0 };
+        const int ready = select((int)s + 1, &readable, nullptr, nullptr, &none);
+        if (ready == SOCKET_ERROR) {
+            CloseSocket("select failed");
+            return;
+        }
+        if (ready == 0) {
+            return;
+        }
+        const int received = recv(s, chunk, sizeof(chunk), 0);
+        if (received == 0) {
+            CloseSocket("the server closed it");
+            return;
+        }
+        if (received == SOCKET_ERROR) {
+            if (MS_WOULD_BLOCK()) {
+                return;
+            }
+            CloseSocket("receive failed");
+            return;
+        }
+        mReceived.append(chunk, (size_t)received);
+        size_t start = 0;
+        size_t end;
+        while ((end = mReceived.find('\0', start)) != std::string::npos) {
+            if (end > start) {
+                Deliver(mReceived.substr(start, end - start));
+            }
+            start = end + 1;
+        }
+        mReceived.erase(0, start);
+        if (mReceived.size() > kMaxPacketBytes) {
+            CloseSocket("a packet without a delimiter grew too large");
+            return;
+        }
+    }
+}
+#endif
 
 } // namespace MergeShipHost

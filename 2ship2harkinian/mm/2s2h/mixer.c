@@ -17,9 +17,15 @@
 #define ROUND_DOWN_16(v) ((v) & ~0xf)
 
 //#define DMEM_BUF_SIZE (0x1000 - 0x0330 - 0x10 - 0x40)
-#define DMEM_BUF_SIZE 0xC80
-#define BUF_U8(a) (rspa.buf.as_u8 + ((a)-0x0330))
-#define BUF_S16(a) (rspa.buf.as_s16 + ((a)-0x0330) / sizeof(int16_t))
+// MergeShip2: the RSP's DMEM as the whole 16-bit address space (every address the commands can carry) plus a 16-bit
+// length past its end, so a wild address or length lands in the mixer's own scratch space. The N64's RSP keeps any
+// such access inside its 4 KB; the emulated DMEM was a 0xC80 array from 0x330, and in Termina a clear of
+// (numSamplesToLoadAdj + 16) * 2 bytes for a note with a huge sample count ran 30 KB past it, zeroing the sound banks'
+// lists (the browser froze in AudioSfx_ChooseActiveSfx or read out of bounds; PC hit other, quieter memory).
+#define MS_DMEM_SPACE 0x20000
+#define DMEM_BUF_SIZE MS_DMEM_SPACE
+#define BUF_U8(a) (rspa.buf.as_u8 + (uint16_t)(a))
+#define BUF_S16(a) (rspa.buf.as_s16 + (uint16_t)(a) / sizeof(int16_t))
 
 static struct {
     uint16_t in;
@@ -92,6 +98,9 @@ static inline int32_t clamp32(int64_t v) {
 
 void aClearBufferImpl(uint16_t addr, int nbytes) {
     nbytes = ROUND_UP_16(nbytes);
+    if (nbytes < 0 || nbytes > 0x10000) { // (MergeShip2: inside the DMEM space above)
+        nbytes = (nbytes < 0) ? 0 : 0x10000;
+    }
     memset(BUF_U8(addr), 0, nbytes);
 }
 

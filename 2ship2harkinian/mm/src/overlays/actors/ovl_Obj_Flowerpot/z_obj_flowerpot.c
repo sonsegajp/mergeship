@@ -660,6 +660,8 @@ void ObjFlowerpot_Update(Actor* thisx, PlayState* play2) {
 }
 
 void ObjFlowerpot_Draw(Actor* thisx, PlayState* play) {
+    // MergeShip2: only the cuttable leaves move. Their base in this model is at the lip of the pot.
+    static const f32 sLeafSway[4] = { 4.2f, 1.0f / (352.0f - 40.0f), 40.0f, 0.0f };
     s32 pad;
     ObjFlowerpot* this = (ObjFlowerpot*)thisx;
 
@@ -678,7 +680,7 @@ void ObjFlowerpot_Draw(Actor* thisx, PlayState* play) {
     }
 
     if (!(this->unk_1EA & 2)) {
-        if ((play->roomCtx.curRoom.type == ROOM_TYPE_NORMAL) && (this->actionFunc == func_80A1C838)) {
+        if (!gMergeShipGrassWind && (play->roomCtx.curRoom.type == ROOM_TYPE_NORMAL) && (this->actionFunc == func_80A1C838)) {
             if ((this->actor.projectedPos.z > -150.0f) && (this->actor.projectedPos.z < 400.0f)) {
                 func_80A1B840(&D_80A1D838[this->unk_1EB]);
 
@@ -686,7 +688,7 @@ void ObjFlowerpot_Draw(Actor* thisx, PlayState* play) {
             }
         }
 
-        gSPDisplayList(POLY_OPA_DISP++, object_flowerpot_DL_001408);
+        Gfx_MergeShipDrawPlant(&POLY_OPA_DISP, object_flowerpot_DL_001408, sLeafSway);
     }
 
     CLOSE_DISPS(play->state.gfxCtx);

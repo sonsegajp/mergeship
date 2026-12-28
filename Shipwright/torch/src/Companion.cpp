@@ -1745,7 +1745,11 @@ void Companion::Process(std::atomic<size_t>& assetCount) {
                     size_t start = t * chunkSize;
                     size_t end = std::min(start + chunkSize, totalFiles);
                     if (start < end) {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+                        exportRange(start, end); // (MergeShip2: the single-threaded browser build runs it in place)
+#else
                         threads.emplace_back(exportRange, start, end);
+#endif
                     }
                 }
                 for (auto& t : threads) {

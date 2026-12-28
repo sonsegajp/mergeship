@@ -650,10 +650,32 @@ RoomDrawHandler sRoomDrawHandlers[] = {
     Room_DrawNone,     // ROOM_SHAPE_TYPE_NONE
 };
 
+// MergeShip2: room vertices move only where their array has authored sway weights. An ordinary wall has none.
+// Register 10 belongs to each display list separately, so reset both before drawing actors or the next room.
+static void Room_MergeShipWind(PlayState* play, u32 flags, uintptr_t sway) {
+    OPEN_DISPS(play->state.gfxCtx);
+    if (flags & ROOM_DRAW_OPA) {
+        Gfx_MergeShipReg(POLY_OPA_DISP++, 10, sway);
+    }
+    if (flags & ROOM_DRAW_XLU) {
+        Gfx_MergeShipReg(POLY_XLU_DISP++, 10, sway);
+    }
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
 void Room_Draw(PlayState* play, Room* room, u32 flags) {
     if (room->segment != NULL) {
+        static const f32 sRoomSway[4] = { 3.6f, -1.0f, 0.0f, 0.0f };
+        s32 sway = gMergeShipGrassWind && (room->roomShape->base.type == ROOM_SHAPE_TYPE_NORMAL ||
+                                           room->roomShape->base.type == ROOM_SHAPE_TYPE_CULLABLE);
         gSegments[3] = OS_K0_TO_PHYSICAL(room->segment);
+        if (sway) {
+            Room_MergeShipWind(play, flags, (uintptr_t)sRoomSway);
+        }
         sRoomDrawHandlers[room->roomShape->base.type](play, room, flags);
+        if (sway) {
+            Room_MergeShipWind(play, flags, 0);
+        }
     }
     return;
 }

@@ -55,8 +55,83 @@ if(ANDROID)
     return()
 endif()
 
+################################################################################
+# The browser (web/build_web.ps1, user 2026-12-14: "Make a browser port of Mergeship"): the main module
+# mergeship.js/.wasm = libultraship + main_web.cpp; it dlopens soh.wasm and 2ship.wasm (side modules) as Android
+# dlopens libsoh.so/lib2ship.so. Dependencies from web/deps' prefix, found here (libultraship's own CMake has no
+# Emscripten branch, and editing it would change the ABI id every tree checks). Threads (the games run audio,
+# resource loading, saves, logging and the network on them): the page must be cross-origin isolated (COOP/COEP).
+################################################################################
+if(EMSCRIPTEN)
+    set(MERGESHIP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH "MergeShip2 repository root")
+    set(MERGESHIP_LUS_SOURCE_DIR "${MERGESHIP_ROOT}/Shipwright/libultraship" CACHE PATH "libultraship fork")
+    include(${MERGESHIP_ROOT}/Shipwright/CMake/soh-cvars.cmake)
+    file(READ ${MERGESHIP_ROOT}/Shipwright/CMake/lus-cvars.cmake _lus_cvars)
+    string(REGEX REPLACE "include\\([^)]*\\)" "" _lus_cvars "${_lus_cvars}")
+    cmake_language(EVAL CODE "${_lus_cvars}")
+
+    set(SPDLOG_LEVEL_TRACE 0)
+    set(SPDLOG_LEVEL_OFF 6)
+    set(SPDLOG_MIN_CUTOFF SPDLOG_LEVEL_TRACE CACHE STRING "cutoff at trace")
+    set(GFX_DEBUG_DISASSEMBLER ON)
+    set(GBI_UCODE F3DEX_GBI_2)
+    set(INCLUDE_MPQ_SUPPORT ON)
+    add_compile_definitions(CONTROLLERBUTTONS_T=uint32_t)
+    # (-fwasm-exceptions: native WebAssembly exceptions in every module; the games catch them)
+    # Single-threaded (no -pthread): Discord's Activity frame is not cross-origin isolated, so it has no
+    # SharedArrayBuffer and no threads. web/st comes first on every include path: its BS_thread_pool.hpp runs a
+    # task at once on the caller's thread (libultraship's resource loader, SoH's saves).
+    add_compile_options(-fPIC "$<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>")
+    include_directories(BEFORE ${MERGESHIP_ROOT}/web/st)
+    add_link_options(-fwasm-exceptions)
+
+    find_package(SDL2 REQUIRED CONFIG)
+    find_package(nlohmann_json REQUIRED)
+    find_package(tinyxml2 REQUIRED)
+    find_package(spdlog REQUIRED)
+    find_package(libzip REQUIRED)
+    find_package(ZLIB REQUIRED)
+
+    set(USE_OPENGLES ON CACHE BOOL "" FORCE)
+    # LUS_SHARED: the same libultraship the engines were built against (LUS_SHARED, its ABI id, LUS_GetAbiId),
+    # but as a static archive linked whole into this main module (with no shared-library support CMake builds
+    # the SHARED library static), so SDL and ImGui exist once.
+    set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS FALSE)
+    set(LUS_SHARED ON CACHE BOOL "" FORCE)
+    add_subdirectory(${MERGESHIP_LUS_SOURCE_DIR} ${CMAKE_BINARY_DIR}/libultraship SYSTEM)
+    target_compile_definitions(libultraship PUBLIC INCLUDE_MPQ_SUPPORT)
+    # (web/lus_web_compat.h: what libultraship's source needs in a browser build, without editing it)
+    target_compile_options(libultraship PRIVATE -w "SHELL:-include ${MERGESHIP_ROOT}/web/lus_web_compat.h")
+    target_link_libraries(ImGui PUBLIC SDL2::SDL2-static)
+
+    add_executable(mergeship main_web.cpp EngineModule.cpp NetService.cpp)
+    target_include_directories(mergeship PRIVATE ${MERGESHIP_ROOT}/include)
+    # Everything the games use from libultraship, SDL and the system libraries lives here, once, all exported, as
+    # libultraship.so, libSDL2.so and libc++_shared.so are on Android: MAIN_MODULE=1 opens --whole-archive before the
+    # inputs and closes it after the system libraries, so nothing on this link line may close it early: no
+    # whole-archive groups of our own, and CMake's WHOLE_ARCHIVE feature (libultraship links StormLib with it) is a
+    # plain library here. (Closed early, libc++ came in partly: soh.wasm missed std::bad_optional_access.)
+    set(CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE "<LIBRARY>")
+    set(CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE_SUPPORTED TRUE)
+    target_link_libraries(mergeship PRIVATE libultraship)
+    set(MS_WEB_MEMORY "-sINITIAL_MEMORY=768MB" "-sALLOW_MEMORY_GROWTH=1" "-sMAXIMUM_MEMORY=4GB")
+    target_link_options(mergeship PRIVATE
+        -sMAIN_MODULE=1
+        -sSTACK_SIZE=16MB ${MS_WEB_MEMORY}
+        -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1
+        -sFORCE_FILESYSTEM=1 -lidbfs.js -sFETCH=1 -sINVOKE_RUN=0 -sEXIT_RUNTIME=0
+        "-sEXPORTED_RUNTIME_METHODS=['FS','IDBFS','callMain','ccall','cwrap']"
+        -sENVIRONMENT=web,worker -sERROR_ON_UNDEFINED_SYMBOLS=0
+        # (while porting: readable JS and runtime checks; MS_WEB_RELEASE=ON drops them)
+        $<$<NOT:$<BOOL:${MS_WEB_RELEASE}>>:-sASSERTIONS=1> $<$<NOT:$<BOOL:${MS_WEB_RELEASE}>>:-g2>
+        --shell-file ${MERGESHIP_ROOT}/web/shell.html)
+    set_target_properties(mergeship PROPERTIES SUFFIX ".html")
+    message(STATUS "MergeShip2 browser host: libultraship ABI ${LUS_ABI_ID}")
+    return()
+endif()
+
 if(NOT MSVC)
-    message(FATAL_ERROR "The MergeShip2 host is Windows/MSVC or Android only for now.")
+    message(FATAL_ERROR "The MergeShip2 host is Windows/MSVC, Android or the browser (Emscripten) only for now.")
 endif()
 
 set(MERGESHIP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH "MergeShip2 repository root")

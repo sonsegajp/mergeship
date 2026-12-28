@@ -196,10 +196,12 @@ void AudioPlayback_ProcessNotes(void) {
         sampleState = &gAudioCtx.sampleStateList[gAudioCtx.sampleStateOffset + i];
         playbackState = &note->playbackState;
         if (playbackState->parentLayer != NO_LAYER) {
-#ifndef __WIIU__
+#if !defined(__WIIU__) && !defined(__EMSCRIPTEN__)
             // OTRTODO: This skips playback if the pointer is below where memory on the N64 normally would be.
             // This does not translate well to modern platforms and how they map memory.
             // Considering that this check is not present in OoT/SoH, we may be able to remove this altogether.
+            // MergeShip2: never in the browser: wasm32's whole address space is below 2 GB, so every playing note was
+            // skipped here each update (no envelope, volume, pan, reverb or release): Termina's audio was broken.
             if ((uintptr_t)playbackState->parentLayer < 0x7FFFFFFF) {
                 continue;
             }

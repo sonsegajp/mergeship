@@ -3,6 +3,9 @@
 #include <cstdio>
 #include <vector>
 #include <cmath>
+#include <algorithm>
+#include <chrono> // MergeShip2: drift on each rendered frame
+#include <DirectXMath.h> // MergeShip2: project the sun with the interpolated camera
 
 #include <map>
 #include <unordered_map>
@@ -53,7 +56,61 @@ using namespace Microsoft::WRL; // For ComPtr
 
 namespace Fast {
 
+// MergeShip2 surface relief uses pixel constant buffer 3. Allocate it on first use and keep it with its device.
+// The first two rows describe this rendered frame. Only the source tile dimensions change between materials.
+static ComPtr<ID3D11Buffer> sReliefBuffer;
+static GfxRenderingAPIDX11* sReliefOwner = nullptr;
+static struct {
+    float light[4];
+    float clipToEye[4];
+    float tile[4];
+} sReliefData;
+
+bool MergeShipSetReliefLight(GfxRenderingAPI* rapi, const float camera[4][4], float aspect, const float* light) {
+    auto* dx = dynamic_cast<GfxRenderingAPIDX11*>(rapi);
+    if (!dx || !(aspect > 0.0f)) {
+        return false;
+    }
+    // Clip x, y and w measure distance along the camera's right, up and forward axes, each with its own scale.
+    // Use the same axes for the light and the surface, including a mirrored view and the widescreen correction.
+    for (int i = 0; i < 3; ++i) {
+        const int col = i == 2 ? 3 : i;
+        const float x = camera[0][col], y = camera[1][col], z = camera[2][col];
+        const float scale = sqrtf(x * x + y * y + z * z);
+        if (scale < 1e-6f) {
+            return false;
+        }
+        sReliefData.clipToEye[i] = 1.0f / (scale * (i == 0 ? aspect : 1.0f));
+        sReliefData.light[i] = (x * light[0] + y * light[1] + z * light[2]) / scale;
+    }
+    sReliefData.light[3] = light[3] * (light[4] ? 0.65f : 1.0f);
+    if (sReliefOwner != dx) {
+        D3D11_BUFFER_DESC desc = {};
+        desc.ByteWidth = sizeof(sReliefData);
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        ComPtr<ID3D11Buffer> buffer;
+        if (FAILED(dx->mDevice->CreateBuffer(&desc, nullptr, buffer.GetAddressOf()))) {
+            return false;
+        }
+        sReliefBuffer = buffer;
+        sReliefOwner = dx;
+    }
+    return true;
+}
+
+void MergeShipSetReliefTile(uint32_t width, uint32_t height) {
+    sReliefData.tile[0] = (float)width;
+    sReliefData.tile[1] = (float)height;
+    sReliefOwner->mContext->UpdateSubresource(sReliefBuffer.Get(), 0, nullptr, &sReliefData, 0, 0);
+    sReliefOwner->mContext->PSSetConstantBuffers(3, 1, sReliefBuffer.GetAddressOf());
+}
+
 GfxRenderingAPIDX11::~GfxRenderingAPIDX11() {
+    if (sReliefOwner == this) {
+        sReliefBuffer.Reset();
+        sReliefOwner = nullptr;
+    }
 }
 
 GfxRenderingAPIDX11::GfxRenderingAPIDX11(GfxWindowBackendDXGI* backend) {
@@ -746,6 +803,9 @@ void GfxRenderingAPIDX11::SetBlendMode(uint32_t mode, const uint8_t constantColo
     }
 }
 
+// MergeShip2: only the active Hyrule world can ask for multisampled cutouts.
+static thread_local GfxRenderingAPIDX11* sSmoothCutoutRenderer = nullptr;
+
 void GfxRenderingAPIDX11::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) {
 
     if (mLastDepthTest != mCurrentDepthTest || mLastDepthMask != mCurrentDepthMask) {
@@ -875,11 +935,29 @@ void GfxRenderingAPIDX11::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, siz
         mContext->IASetVertexBuffers(0, 1, mVertexBuffer.GetAddressOf(), &stride, &offset);
     }
 
-    if (mLastShaderProgram != mShaderProgram) {
-        mLastShaderProgram = mShaderProgram;
-        mContext->IASetInputLayout(mShaderProgram->input_layout.Get());
-        mContext->VSSetShader(mShaderProgram->vertex_shader.Get(), 0, 0);
-        mContext->PSSetShader(mShaderProgram->pixel_shader.Get(), 0, 0);
+    // MergeShip2: the ordinary texture-edge shader turns surviving alpha into one. Its threshold variant
+    // keeps the same inputs and colour, and leaves fractional alpha for the card's MSAA coverage mask.
+    ShaderProgramD3D11* drawProgram = mShaderProgram;
+    const bool cutout = sSmoothCutoutRenderer == this && mCurrentDepthTest && mCurrentDepthMask &&
+                        !mShadowMapDrawing && !mAlphaCoverage && !mCurrentBlendMode &&
+                        (drawProgram->usedTextures[0] || drawProgram->usedTextures[1]) &&
+                        (drawProgram->shader_id1 & SHADER_OPT(ALPHA)) &&
+                        (drawProgram->shader_id1 & (SHADER_OPT(TEXTURE_EDGE) | SHADER_OPT(ALPHA_THRESHOLD))) &&
+                        mCurrentFramebuffer >= 0 && mFrameBuffers[mCurrentFramebuffer].msaa_level > 1;
+    if (cutout && (drawProgram->shader_id1 & SHADER_OPT(TEXTURE_EDGE))) {
+        uint64_t flags = (drawProgram->shader_id1 & ~SHADER_OPT(TEXTURE_EDGE)) | SHADER_OPT(ALPHA_THRESHOLD);
+        auto* variant = LookupShader(drawProgram->shader_id0, flags);
+        if (!variant) {
+            variant = CreateAndLoadNewShader(drawProgram->shader_id0, flags);
+            mShaderProgram = drawProgram; // the interpreter still has the original program selected
+        }
+        drawProgram = reinterpret_cast<ShaderProgramD3D11*>(variant);
+    }
+    if (mLastShaderProgram != drawProgram) {
+        mLastShaderProgram = drawProgram;
+        mContext->IASetInputLayout(drawProgram->input_layout.Get());
+        mContext->VSSetShader(drawProgram->vertex_shader.Get(), 0, 0);
+        mContext->PSSetShader(drawProgram->pixel_shader.Get(), 0, 0);
     }
 
     // The program's blend state, or the explicit one G_SETBLENDMODE_EX asked for (MergeShip2)
@@ -887,6 +965,17 @@ void GfxRenderingAPIDX11::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, siz
     const bool explicitBlend = mCurrentBlendMode != 0;
     if (explicitBlend) {
         blendState = mBlendModeStates[mCurrentBlendMode].Get();
+    } else if (cutout) {
+        // MergeShip2: mode zero never names an explicit blend. Keep the cutout state in that spare slot.
+        auto& coverage = mBlendModeStates[0];
+        if (!coverage) {
+            D3D11_BLEND_DESC desc = {};
+            desc.AlphaToCoverageEnable = TRUE;
+            desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED |
+                D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+            ThrowIfFailed(mDevice->CreateBlendState(&desc, coverage.GetAddressOf()));
+        }
+        blendState = coverage.Get();
     } else if (mAlphaCoverage && blendState != nullptr) {
         // (MergeShip2, G_REGS_EX 14: a blended draw also adds its coverage to the framebuffer's alpha)
         D3D11_BLEND_DESC desc;
@@ -928,6 +1017,10 @@ void GfxRenderingAPIDX11::OnResize() {
 }
 
 void GfxRenderingAPIDX11::StartFrame() {
+    // MergeShip2: read the switch once per frame. Both engines can use this renderer and have separate contexts.
+    auto* context = Ship::Context::GetRawInstance();
+    sSmoothCutoutRenderer = context->GetConsoleVariables()->GetInteger("gMergeShip.SmoothEdges", 0) &&
+                            context->GetShortName() == "soh" ? this : nullptr;
     // Set per-frame constant buffer
     ID3D11Buffer* buffers[3] = { mPerFrameCb.Get(), mPerDrawCb.Get(), mPerPrimDepthCb.Get() };
     mContext->PSSetConstantBuffers(0, 3, buffers);
@@ -1955,6 +2048,865 @@ void GfxRenderingAPIDX11::ApplyShadows(int shadowFb, const float cameraInverse[4
     mLastPrimitaveTopology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
 }
 
+// MergeShip2 water (the "Water" option; interpreter.cpp, G_REGS_EX 15). The game says where its water lies: level
+// surfaces over rectangles of the world (its water boxes). Run where the world's opaque surfaces are drawn and
+// nothing else yet, the pass finds for each pixel where the eye's ray meets the nearest of those surfaces in front
+// of what is drawn there, and draws the water: the bed seen through it, bent by moving ripples and giving way to the
+// water's own colour the more water the eye looks through; the world reflected in it where the reflected ray meets
+// something on the screen, the sky's colour where it does not, more of it the flatter the eye looks across it (as
+// real water does); foam along the shores, where little water stands over the bed; the glint of the sun or moon.
+// The game's own water surface is drawn over it afterwards, as before. A file mergeship_water.hlsl beside the
+// program stands in for this source (for trying a change without a build).
+static const char* sWaterShaderSource = R"(
+cbuffer WaterCB : register(b0) {
+    row_major float4x4 cameraInverse; // a point of the picture (x and y from -1 to 1 with y up, depth from -1 to 1)
+                                      // back into the world
+    row_major float4x4 camera;        // a point of the world onto the picture (the same measures)
+    float4 view;    // the part of the framebuffer the world is drawn into: left, top, width, height (pixels)
+    float4 size;    // xy: a texel of the picture's copy, in its own 0-to-1 measure; zw: unused
+    float4 misc;    // x: the clock (seconds), y: how many surfaces, z: how much of the water is laid over (0 to 1),
+                    // w: how strong the ripples are (1: as made)
+    float4 sun;     // xyz: the way to the sun (or the moon), w: how bright its glint is (0: none)
+    float4 skyLow;  // rgb: the sky at the horizon, a: how much of the world and the sky the water reflects (0 to 1)
+    float4 skyHigh; // rgb: the sky overhead, a: how much foam along the shores (0: none)
+    float4 deep;    // rgb: the colour of deep water, a: how quickly the water gets deep (per unit looked through)
+    float4 shallow; // rgb: what the bed keeps of its colour under a little water, a: how strongly ripples bend it
+    float4 floors;  // x: how much the floors reflect where there is no water (0: not at all), y: how rough they are
+                    // (0: a mirror), zw: unused
+    float4 boxes[32]; // two for each surface: (x from, z from, x to, z to), (its height, unused...)
+};
+Texture2D g_scene : register(t0); // the picture as drawn so far (the world's opaque surfaces)
+#if MSAA
+Texture2DMS<float> g_depth : register(t1);
+#else
+Texture2D<float> g_depth : register(t1);
+#endif
+SamplerState g_linear : register(s0);
+
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+VSOut VSMain(uint id : SV_VertexID) {
+    VSOut o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.pos = float4(o.uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return o;
+}
+
+float SceneDepth(int2 p) {
+    p = clamp(p, int2(view.xy), int2(view.xy + view.zw) - int2(1, 1));
+#if MSAA
+    return g_depth.Load(p, 0);
+#else
+    return g_depth.Load(int3(p, 0));
+#endif
+}
+
+float3 World(float2 p, float depth) {
+    float2 uv = (p + float2(0.5, 0.5) - view.xy) / view.zw;
+    float4 at = mul(float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth * 2.0 - 1.0, 1.0), cameraInverse);
+    return at.xyz / at.w;
+}
+
+// A point of the world on the framebuffer: xy its pixel, z its depth (0 to 1); w below 0 behind the eye.
+float4 Project(float3 at) {
+    float4 c = mul(float4(at, 1.0), camera);
+    if (c.w <= 0.0001) {
+        return float4(0.0, 0.0, 0.0, -1.0);
+    }
+    float3 n = c.xyz / c.w;
+    return float4(view.xy + float2(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5) * view.zw, n.z * 0.5 + 0.5, 1.0);
+}
+
+float3 Picture(float2 pixel) {
+    return g_scene.SampleLevel(g_linear, pixel * size.xy, 0).rgb;
+}
+
+float Hash(float2 p) {
+    return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float Noise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(Hash(i), Hash(i + float2(1.0, 0.0)), u.x), lerp(Hash(i + float2(0.0, 1.0)), Hash(i + float2(1.0, 1.0)), u.x), u.y);
+}
+
+// The slope of a noise's height at p (per unit of p).
+float2 NoiseSlope(float2 p) {
+    const float e = 0.07;
+    float n = Noise(p);
+    return float2(Noise(p + float2(e, 0.0)) - n, Noise(p + float2(0.0, e)) - n) / e;
+}
+
+// The slope of one long wave (its height's change along x and z) at a place: `along` the way it runs, `length` from
+// crest to crest, `height` from the middle to a crest, `speed` in units a second.
+float2 Wave(float2 xz, float2 along, float length, float height, float speed, float t) {
+    float k = 6.2831853 / length;
+    return along * (height * k * cos((dot(along, xz) - speed * t) * k));
+}
+
+// The water's slope at a place: a few swells running across one another and a finer, wandering chop.
+float2 Slope(float2 xz, float t) {
+    float2 s = Wave(xz, float2(0.80, 0.60), 310.0, 2.4, 38.0, t);
+    s += Wave(xz, float2(-0.45, 0.89), 170.0, 1.4, 27.0, t);
+    s += Wave(xz, float2(0.97, -0.24), 95.0, 0.8, 19.0, t);
+    s += Wave(xz, float2(-0.71, -0.70), 53.0, 0.4, 13.0, t);
+    s += NoiseSlope(xz * 0.045 + t * float2(0.11, 0.07)) * (0.045 * 2.2);
+    s += NoiseSlope(xz * 0.12 - t * float2(0.05, 0.16)) * (0.12 * 0.7);
+    return s;
+}
+
+// What a surface at `at` reflects along `r`: where the reflected ray meets something drawn on the screen, that
+// (fading towards the screen's edges); elsewhere the sky's colour. `met`: how much was met on the screen (0 to 1).
+float3 Mirror(float3 at, float3 r, float away, out float met) {
+    float3 reflected = lerp(skyLow.rgb, skyHigh.rgb, saturate(r.y * 1.6));
+    float3 ray = at;
+    float stride = 20.0 + away * 0.012;
+    met = 0.0;
+    [loop] for (int s = 0; s < 30; s++) {
+        ray += r * stride;
+        stride *= 1.16;
+        float4 sp = Project(ray);
+        if (sp.w < 0.0 || sp.x < view.x || sp.y < view.y || sp.x >= view.x + view.z || sp.y >= view.y + view.w) {
+            break;
+        }
+        float sd = SceneDepth(int2(sp.xy));
+        if (sd < sp.z) {
+            // (something stands in front of the ray here: it is what the ray meets if the ray is close to it)
+            if (sd < 0.9999995 && distance(World(floor(sp.xy), sd), ray) < stride * 2.5) {
+                float2 edge = min(sp.xy - view.xy, view.xy + view.zw - sp.xy) / (0.07 * view.zw);
+                met = saturate(min(edge.x, edge.y));
+                reflected = lerp(reflected, Picture(sp.xy), met);
+            }
+            break;
+        }
+    }
+    return reflected;
+}
+
+// A floor that shines (marble, ice) where no water lies over it: what it reflects, by its slope as the depth around
+// the pixel gives it. Only what faces up, and nothing on an edge between two surfaces (the slope is wrong there).
+float4 Floor(float2 p, float depth, float3 dir) {
+    float3 here = World(p, depth);
+    float3 right = World(p + float2(1.0, 0.0), SceneDepth(int2(p) + int2(1, 0)));
+    float3 down = World(p + float2(0.0, 1.0), SceneDepth(int2(p) + int2(0, 1)));
+    float away = dot(here - World(p, 0.0), dir);
+    float edge = 3.0 + away * 0.01;
+    if (length(right - here) > edge || length(down - here) > edge) {
+        discard;
+    }
+    float3 n = normalize(cross(down - here, right - here));
+    if (dot(n, dir) > 0.0) {
+        n = -n;
+    }
+    if (n.y < 0.94) {
+        discard;
+    }
+    // (a rough floor scatters its reflection a little)
+    n.xz += (float2(Noise(here.xz * 0.21), Noise(here.zx * 0.23 + 7.0)) - 0.5) * floors.y;
+    n = normalize(n);
+    float3 r = reflect(dir, n);
+    r.y = abs(r.y);
+    float met;
+    float3 reflected = Mirror(here + n * 2.0, r, away, met);
+    float facing = saturate(dot(-dir, n));
+    // (polished stone and ice are pale and grey; a carpet or a painted floor is coloured, and does not shine)
+    float3 seen = Picture(p + 0.5);
+    float top = max(seen.r, max(seen.g, seen.b));
+    float colourful = (top - min(seen.r, min(seen.g, seen.b))) / max(top, 0.001);
+    float shine = floors.x * met * lerp(0.35, 1.0, pow(1.0 - facing, 4.0)) * saturate(1.0 - colourful * 2.2);
+    return float4(lerp(seen, reflected, shine), 1.0);
+}
+
+float4 PSWater(VSOut i) : SV_Target {
+    float2 p = floor(i.pos.xy);
+    if (p.x < view.x || p.y < view.y || p.x >= view.x + view.z || p.y >= view.y + view.w) {
+        discard;
+    }
+    float depth = SceneDepth(int2(p));
+    float3 from = World(p, 0.0);
+    float3 dir = normalize(World(p, 1.0) - from);
+    bool open = depth >= 0.9999995; // (nothing drawn there: the sky)
+    float bedT = open ? 1.0e7 : dot(World(p, depth) - from, dir);
+
+    // the nearest water surface the ray meets before what is drawn
+    float hitT = bedT;
+    float surface = 0.0;
+    int count = (int)misc.y;
+    [loop] for (int b = 0; b < count; b++) {
+        float4 r = boxes[b * 2];
+        float y = boxes[b * 2 + 1].x;
+        if (from.y <= y + 0.5 || dir.y > -0.0001) {
+            continue; // (the eye is under it, or looks up at it)
+        }
+        float t = (y - from.y) / dir.y;
+        if (t <= 0.0 || t >= hitT) {
+            continue;
+        }
+        float2 h = from.xz + dir.xz * t;
+        if (h.x < r.x || h.x > r.z || h.y < r.y || h.y > r.w) {
+            continue;
+        }
+        hitT = t;
+        surface = y;
+    }
+    if (hitT >= bedT) {
+        // Water the game draws solid (a pale pool it paints itself): what is drawn lies on a surface. The bed does
+        // not show through it; the reflections, the ripples' light and the glint are laid over it.
+        if (!open) {
+            float3 drawn = from + dir * bedT;
+            [loop] for (int b = 0; b < count; b++) {
+                float4 r = boxes[b * 2];
+                float y = boxes[b * 2 + 1].x;
+                if (from.y > y + 0.5 && abs(drawn.y - y) < 2.5 && drawn.x >= r.x && drawn.x <= r.z &&
+                    drawn.z >= r.y && drawn.z <= r.w) {
+                    float near = 1.0 / (1.0 + bedT / 1800.0);
+                    float2 slope = Slope(drawn.xz, misc.x) * misc.w * near;
+                    float3 n = normalize(float3(-slope.x, 1.0, -slope.y));
+                    float3 r2 = reflect(dir, n);
+                    r2.y = abs(r2.y);
+                    float met;
+                    float3 reflected = Mirror(drawn, r2, bedT, met);
+                    float facing = saturate(dot(-dir, n));
+                    float mirror = (0.02 + 0.98 * pow(1.0 - facing, 5.0)) * skyLow.a;
+                    float3 seen = Picture(p + 0.5);
+                    float3 colour = lerp(seen, reflected, min(mirror, 0.75)) * (1.0 + (n.x + n.z) * 0.35);
+                    colour += pow(saturate(dot(r2, sun.xyz)), 240.0) * sun.w * float3(1.0, 0.93, 0.80) * 2.5;
+                    return float4(lerp(seen, colour, misc.z), 1.0);
+                }
+            }
+        }
+        if (floors.x <= 0.0 || open) {
+            discard;
+        }
+        return Floor(p, depth, dir);
+    }
+    float3 at = from + dir * hitT;
+    float column = open ? 4000.0 : max(surface - (from.y + dir.y * bedT), 0.0); // how deep it stands over the bed
+    // the water the eye looks through: along the ray, but no more than the depth allows (looking flat across a
+    // shallow river does not make it murky)
+    float through = min(min(bedT - hitT, 4000.0), column * 2.5 + 20.0);
+    // (ripples flatten with distance: far off they would only shimmer)
+    float near = 1.0 / (1.0 + hitT / 1800.0);
+    float2 slope = Slope(at.xz, misc.x) * misc.w * near;
+    float3 n = normalize(float3(-slope.x, 1.0, -slope.y));
+
+    // the bed through the water, bent by the ripples (where the bent ray would find something above the water,
+    // the straight one is taken)
+    float2 bend = n.xz * shallow.a * 70.0 * saturate(column / 40.0) * near;
+    float2 q = clamp(p + bend, view.xy, view.xy + view.zw - 1.0);
+    float qDepth = SceneDepth(int2(q));
+    if (qDepth < 0.9999995 && World(q, qDepth).y > surface) {
+        q = p;
+    }
+    float murk = 1.0 - exp(-through * deep.a);
+    float3 under = lerp(Picture(q + 0.5) * shallow.rgb, deep.rgb, murk);
+
+    // what the water reflects: the sky, or what the reflected ray meets on the screen
+    float3 r = reflect(dir, n);
+    r.y = abs(r.y);
+    float met;
+    float3 reflected = Mirror(at, r, hitT, met);
+    float facing = saturate(dot(-dir, n));
+    float mirror = (0.02 + 0.98 * pow(1.0 - facing, 5.0)) * skyLow.a;
+    float3 colour = lerp(under, reflected, min(mirror, 0.9));
+
+    // the sun's (or the moon's) glint
+    float glint = pow(saturate(dot(r, sun.xyz)), 240.0) * sun.w;
+    colour += glint * float3(1.0, 0.93, 0.80) * 2.5 * (1.0 - met);
+
+    // foam where the water is shallow over the bed, broken up and drifting
+    if (skyHigh.a > 0.0 && !open) {
+        // (broken into patches that drift and fade, never a hard line along a wall: the foam's own brightness
+        // follows the light)
+        float shore = saturate(1.0 - column / 16.0);
+        float broken = Noise(at.xz * 0.055 + misc.x * float2(0.21, -0.17)) * 0.6 + Noise(at.xz * 0.17 - misc.x * float2(0.3, 0.2)) * 0.4;
+        float foam = saturate((shore * 1.3 + broken - 1.15) * 2.5) * shore;
+        float3 white = lerp(skyLow.rgb, float3(0.93, 0.97, 1.0), 0.6);
+        colour = lerp(colour, white, foam * skyHigh.a * 0.55);
+    }
+    return float4(lerp(Picture(p + 0.5), colour, misc.z), 1.0);
+}
+)";
+
+bool GfxRenderingAPIDX11::ApplyWater(const float camera[4][4], const float cameraInverse[4][4], const float* params,
+                                     const int viewport[4]) {
+    if (mWaterFailed || mCurrentFramebuffer < 0 || mCurrentFramebuffer >= (int)mFrameBuffers.size() ||
+        mFeatureLevel < D3D_FEATURE_LEVEL_10_0) {
+        return false;
+    }
+    FramebufferDX11& target = mFrameBuffers[mCurrentFramebuffer];
+    const TextureData& colour = mTextures[target.texture_id];
+    if (target.render_target_view.Get() == nullptr || target.depth_stencil_srv.Get() == nullptr ||
+        colour.texture.Get() == nullptr || colour.width < 64 || colour.height < 64) {
+        return false;
+    }
+    const int count = (int)params[0];
+    if (count <= 0 && params[24] <= 0.0f) {
+        return false;
+    }
+    const int multisampled = target.msaa_level > 1 ? 1 : 0;
+
+    struct WaterCB {
+        float cameraInverse[16];
+        float camera[16];
+        float view[4];
+        float size[4];
+        float misc[4];
+        float sun[4];
+        float skyLow[4];
+        float skyHigh[4];
+        float deep[4];
+        float shallow[4];
+        float floors[4];
+        float boxes[32][4];
+    };
+
+    if (mWaterVs.Get() == nullptr || mWaterPs[multisampled].Get() == nullptr) {
+        std::string source = sWaterShaderSource;
+        {
+            std::ifstream file("mergeship_water.hlsl", std::ios::binary);
+            if (file) {
+                source.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+                SPDLOG_INFO("Water: the shader is read from mergeship_water.hlsl ({} bytes)", source.size());
+            }
+        }
+        const D3D_SHADER_MACRO plain[2] = { { "MSAA", "0" }, { nullptr, nullptr } };
+        const D3D_SHADER_MACRO sampled[2] = { { "MSAA", multisampled ? "1" : "0" }, { nullptr, nullptr } };
+        ComPtr<ID3DBlob> code, errors;
+        if (mWaterVs.Get() == nullptr) {
+            if (FAILED(mD3dCompile(source.c_str(), source.size(), nullptr, plain, nullptr, "VSMain", "vs_4_0",
+                                   D3DCOMPILE_OPTIMIZATION_LEVEL2, 0, code.GetAddressOf(),
+                                   errors.GetAddressOf())) ||
+                FAILED(mDevice->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+                                                   mWaterVs.GetAddressOf()))) {
+                SPDLOG_ERROR("Water: the vertex shader failed: {}",
+                             errors.Get() != nullptr ? (const char*)errors->GetBufferPointer() : "no message");
+                mWaterFailed = true;
+                return false;
+            }
+        }
+        code.Reset();
+        errors.Reset();
+        // (a multisampled texture is read by a shader of level 4.1)
+        if (FAILED(mD3dCompile(source.c_str(), source.size(), nullptr, sampled, nullptr, "PSWater",
+                               multisampled ? "ps_4_1" : "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL2, 0,
+                               code.GetAddressOf(), errors.GetAddressOf())) ||
+            FAILED(mDevice->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+                                              mWaterPs[multisampled].GetAddressOf()))) {
+            SPDLOG_ERROR("Water: the shader failed: {}",
+                         errors.Get() != nullptr ? (const char*)errors->GetBufferPointer() : "no message");
+            mWaterFailed = true;
+            return false;
+        }
+    }
+    if (mWaterCb.Get() == nullptr) {
+        D3D11_BUFFER_DESC desc;
+        ZeroMemory(&desc, sizeof(desc));
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.ByteWidth = sizeof(WaterCB);
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        D3D11_SAMPLER_DESC smooth;
+        ZeroMemory(&smooth, sizeof(smooth));
+        smooth.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        smooth.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+        smooth.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+        smooth.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        smooth.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        smooth.MaxAnisotropy = 1;
+        smooth.MinLOD = 0.0f;
+        smooth.MaxLOD = D3D11_FLOAT32_MAX;
+        // (onto the framebuffer: its alpha stays)
+        D3D11_BLEND_DESC keep;
+        ZeroMemory(&keep, sizeof(keep));
+        keep.RenderTarget[0].BlendEnable = false;
+        keep.RenderTarget[0].RenderTargetWriteMask =
+            D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+        D3D11_DEPTH_STENCIL_DESC depth;
+        ZeroMemory(&depth, sizeof(depth));
+        depth.DepthEnable = false;
+        depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        depth.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        D3D11_RASTERIZER_DESC raster;
+        ZeroMemory(&raster, sizeof(raster));
+        raster.FillMode = D3D11_FILL_SOLID;
+        raster.CullMode = D3D11_CULL_NONE;
+        raster.DepthClipEnable = false;
+        raster.ScissorEnable = false;
+        if (FAILED(mDevice->CreateBuffer(&desc, nullptr, mWaterCb.GetAddressOf())) ||
+            FAILED(mDevice->CreateSamplerState(&smooth, mWaterSampler.GetAddressOf())) ||
+            FAILED(mDevice->CreateBlendState(&keep, mWaterBlend.GetAddressOf())) ||
+            FAILED(mDevice->CreateDepthStencilState(&depth, mWaterDepthOff.GetAddressOf())) ||
+            FAILED(mDevice->CreateRasterizerState(&raster, mWaterRaster.GetAddressOf()))) {
+            mWaterCb.Reset();
+            mWaterFailed = true;
+            return false;
+        }
+    }
+    if (!CopyScene()) {
+        return false;
+    }
+
+    WaterCB cb;
+    memset(&cb, 0, sizeof(cb));
+    memcpy(cb.cameraInverse, cameraInverse, sizeof(cb.cameraInverse));
+    memcpy(cb.camera, camera, sizeof(cb.camera));
+    // (the game's viewport counts its y from the bottom, as SetViewport takes it)
+    cb.view[0] = (float)viewport[0];
+    cb.view[1] = (float)((int)colour.height - viewport[1] - viewport[3]);
+    cb.view[2] = viewport[2] > 0 ? (float)viewport[2] : (float)mSceneCopyWidth;
+    cb.view[3] = viewport[3] > 0 ? (float)viewport[3] : (float)mSceneCopyHeight;
+    cb.size[0] = 1.0f / (float)mSceneCopyWidth;
+    cb.size[1] = 1.0f / (float)mSceneCopyHeight;
+    const int boxes = count <= 0 ? 0 : (count < 16 ? count : 16);
+    cb.misc[0] = params[1];
+    cb.misc[1] = (float)boxes;
+    cb.misc[2] = params[2];
+    cb.misc[3] = params[3];
+    memcpy(cb.sun, &params[4], sizeof(float) * 4);
+    memcpy(cb.skyLow, &params[8], sizeof(float) * 4);
+    memcpy(cb.skyHigh, &params[12], sizeof(float) * 4);
+    memcpy(cb.deep, &params[16], sizeof(float) * 4);
+    memcpy(cb.shallow, &params[20], sizeof(float) * 4);
+    memcpy(cb.floors, &params[24], sizeof(float) * 4);
+    memcpy(cb.boxes, &params[32], sizeof(float) * 8 * (size_t)boxes);
+    {
+        D3D11_MAPPED_SUBRESOURCE ms;
+        ZeroMemory(&ms, sizeof(ms));
+        if (FAILED(mContext->Map(mWaterCb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+            return false;
+        }
+        memcpy(ms.pData, &cb, sizeof(cb));
+        mContext->Unmap(mWaterCb.Get(), 0);
+    }
+
+    // onto the framebuffer (its depth is read, so it is not bound for writing meanwhile)
+    ID3D11ShaderResourceView* const nothing[2] = { nullptr, nullptr };
+    mContext->PSSetShaderResources(0, 2, nothing);
+    mContext->OMSetRenderTargets(1, target.render_target_view.GetAddressOf(), nullptr);
+    D3D11_VIEWPORT whole = { 0.0f, 0.0f, (float)mSceneCopyWidth, (float)mSceneCopyHeight, 0.0f, 1.0f };
+    mContext->RSSetViewports(1, &whole);
+    mContext->RSSetState(mWaterRaster.Get());
+    mContext->OMSetDepthStencilState(mWaterDepthOff.Get(), 0);
+    mContext->OMSetBlendState(mWaterBlend.Get(), nullptr, 0xFFFFFFFF);
+    mContext->IASetInputLayout(nullptr);
+    mContext->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    mContext->VSSetShader(mWaterVs.Get(), nullptr, 0);
+    mContext->PSSetShader(mWaterPs[multisampled].Get(), nullptr, 0);
+    mContext->PSSetConstantBuffers(0, 1, mWaterCb.GetAddressOf());
+    mContext->PSSetSamplers(0, 1, mWaterSampler.GetAddressOf()); // (the triangles' drawing sets its own each time)
+    ID3D11ShaderResourceView* views[2] = { mSceneCopySrv.Get(), target.depth_stencil_srv.Get() };
+    mContext->PSSetShaderResources(0, 2, views);
+    mContext->Draw(3, 0);
+
+    // everything back as the triangles' drawing has it (what it remembers of the state is forgotten, so that it
+    // sets all of it again)
+    mContext->PSSetShaderResources(0, 2, nothing);
+    ID3D11Buffer* buffers[3] = { mPerFrameCb.Get(), mPerDrawCb.Get(), mPerPrimDepthCb.Get() };
+    mContext->PSSetConstantBuffers(0, 3, buffers);
+    mContext->OMSetRenderTargets(1, target.render_target_view.GetAddressOf(),
+                                 target.has_depth_buffer ? target.depth_stencil_view.Get() : nullptr);
+    for (int i = 0; i < SHADER_MAX_TEXTURES; i++) {
+        mLastResourceViews[i].Reset();
+    }
+    mLastDepthTest = -1;
+    mLastDepthMask = -1;
+    mLastZmodeDecal = -1;
+    mLastShaderProgram = nullptr;
+    mLastBlendState = nullptr;
+    mLastVertexBufferStride = 0;
+    mLastPrimitaveTopology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    return true;
+}
+
+// (interpreter.cpp, G_REGS_EX 15: the water pass, on the Direct3D 11 backend only)
+bool MergeShipApplyWater(GfxRenderingAPI* rapi, const float camera[4][4], const float cameraInverse[4][4],
+                         const float* params, const int viewport[4]) {
+    if (GfxRenderingAPIDX11* dx = dynamic_cast<GfxRenderingAPIDX11*>(rapi); dx != nullptr) {
+        return dx->ApplyWater(camera, cameraInverse, params, viewport);
+    }
+    return false;
+}
+
+// MergeShip2 weather and particles (the "Weather & Particles" options; interpreter.cpp, G_REGS_EX 18). The game says
+// which kinds fill the air about the eye (rain, falling leaves, motes floating in the light, fireflies, embers,
+// snow), how many, their colour and the wind. Each kind is a field of particles that stands still in the world:
+// every particle has its own place and motion, worked out here from its number and the clock, and is drawn at the
+// copy of itself nearest the eye (copies stand a box apart), so the eye moves through the field and none pops in
+// or out (they fade towards the box's sides). They are drawn where the world is finished and before the picture's
+// look, behind whatever stands in front of them. A file mergeship_particles.hlsl beside the program stands in for
+// this source.
+static const char* sParticleShaderSource = R"(
+cbuffer ParticleCB : register(b0) {
+    row_major float4x4 camera; // a point of the world onto the picture (x and y from -1 to 1 with y up, depth -1 to 1)
+    float4 view;   // the part of the framebuffer the world is drawn into: left, top, width, height (pixels)
+    float4 misc;   // x: the clock (seconds), y: the kind (1 rain, 2 leaves, 3 motes, 4 fireflies, 5 embers, 6 snow),
+                   // z: unused, w: how lit the world is (0 night to 1 day)
+    float4 box;    // x: how far about the eye the field reaches (half its width), y: half its height, z: its middle's
+                   // height, w: a particle's size (half its width; a raindrop's half length)
+    float4 colour; // rgb, a: how opaque
+    float4 move;   // xy: the wind along x and z (units a second), z: how fast the kind falls or rises, w: unused
+    float4 eye;    // xyz: the eye
+    float4 right;  // xyz: the picture's right, in the world
+    float4 up;     // xyz: the picture's up, in the world
+};
+#if MSAA
+Texture2DMS<float> g_depth : register(t0);
+#else
+Texture2D<float> g_depth : register(t0);
+#endif
+
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 corner : TEXCOORD0;
+    float4 tint : COLOR0;
+};
+
+float3 Hash3(uint i) {
+    uint3 v = uint3(i * 1664525u + 1013904223u, i * 22695477u + 1u, i * 1103515245u + 12345u);
+    v ^= v >> 16;
+    v *= 0x7feb352du;
+    v ^= v >> 15;
+    v *= 0x846ca68bu;
+    v ^= v >> 16;
+    return float3(v & 0xFFFFFFu) / 16777216.0;
+}
+
+VSOut VSParticle(uint id : SV_VertexID) {
+    VSOut o;
+    uint i = id / 6u;
+    uint c = id - i * 6u;
+    float2 corner = float2((c == 1u || c == 2u || c == 4u) ? 1.0 : -1.0, (c == 2u || c == 4u || c == 5u) ? 1.0 : -1.0);
+    float3 h = Hash3(i);
+    float3 g = Hash3(i + 7919u);
+    float t = misc.x;
+    int kind = (int)misc.y;
+    float3 extent = float3(box.x, box.y, box.x) * 2.0;
+    float3 p = h * extent;
+    float size = box.w * (0.7 + 0.6 * g.x);
+    float4 tint = colour;
+    float3 along = float3(0.0, 1.0, 0.0);
+    bool streak = false;
+    if (kind == 1) {
+        // rain: falling fast with the wind
+        float3 fall = float3(move.x * 1.5, -move.z * (0.85 + 0.3 * g.y), move.y * 1.5);
+        p += fall * t;
+        along = normalize(fall);
+        streak = true;
+    } else if (kind == 2) {
+        // leaves: drifting down, swaying and turning over
+        p += float3(move.x, -move.z * (0.6 + 0.8 * g.y), move.y) * t;
+        p.x += sin(t * (1.1 + g.z) + h.y * 6.28) * 24.0;
+        p.z += cos(t * (0.9 + g.x) + h.z * 6.28) * 24.0;
+        float a = t * (1.5 + 2.0 * g.z) + h.x * 6.28;
+        corner = float2(corner.x * cos(a) - corner.y * sin(a), corner.x * sin(a) + corner.y * cos(a)) *
+                 float2(1.0, 0.45 + 0.55 * abs(sin(a * 0.7)));
+        tint.rgb = lerp(colour.rgb, colour.rgb * float3(1.3, 0.85, 0.35), g.y * g.y);
+    } else if (kind == 3) {
+        // motes: floating in the light
+        p += float3(move.x, 0.0, move.y) * 0.3 * t;
+        p += float3(sin(t * 0.31 + h.x * 40.0), sin(t * 0.23 + h.y * 40.0) * 0.6, cos(t * 0.27 + h.z * 40.0)) * 22.0;
+        tint.a *= 0.5 + 0.5 * sin(t * (0.8 + g.x) + g.y * 30.0);
+    } else if (kind == 4) {
+        // fireflies: wandering and blinking
+        p += float3(sin(t * 0.37 + h.x * 30.0) + sin(t * 0.81 + g.x * 20.0) * 0.4, sin(t * 0.53 + h.y * 30.0) * 0.6,
+                    cos(t * 0.41 + h.z * 30.0) + cos(t * 0.77 + g.z * 20.0) * 0.4) * 45.0;
+        tint.a *= pow(saturate(sin(t * (0.9 + g.y * 0.8) + g.z * 40.0)), 3.0);
+    } else if (kind == 5) {
+        // embers: rising, wavering, flickering
+        p += float3(move.x * 0.4, move.z * (0.6 + 0.8 * g.y), move.y * 0.4) * t;
+        p.x += sin(t * 2.3 + h.y * 30.0) * 10.0;
+        p.z += cos(t * 1.9 + h.z * 30.0) * 10.0;
+        tint.a *= 0.4 + 0.6 * abs(sin(t * (3.0 + 4.0 * g.x) + g.z * 30.0));
+        tint.rgb = lerp(colour.rgb, float3(1.0, 0.85, 0.4), g.y);
+    } else {
+        // snow: drifting down
+        p += float3(move.x, -move.z * (0.7 + 0.6 * g.y), move.y) * t;
+        p.x += sin(t * 0.8 + h.y * 6.28) * 14.0;
+        p.z += cos(t * 0.7 + h.z * 6.28) * 14.0;
+    }
+    if (kind == 1 || kind == 2 || kind == 6) {
+        // (what only reflects light is dimmer at night)
+        tint.rgb *= lerp(0.3, 1.0, misc.w);
+    }
+    // the copy nearest the eye (copies stand a box apart), faded towards the box's sides
+    float3 middle = float3(eye.x, box.z, eye.z);
+    float3 rel = frac((p - middle) / extent + 0.5) - 0.5;
+    p = middle + rel * extent;
+    float3 inner = abs(rel) * 2.0;
+    tint.a *= saturate((1.0 - max(max(inner.x, inner.z), inner.y)) * 6.0);
+    float3 at;
+    if (streak) {
+        // (a raindrop is a fine, faint streak, and fades away right before the eye instead of crossing it as a bar)
+        float3 side = normalize(cross(along, p - eye.xyz));
+        at = p + side * (corner.x * size * 0.045) + along * (corner.y * size);
+        tint.a *= 0.55 * saturate((distance(p, eye.xyz) - 40.0) / 140.0);
+    } else {
+        at = p + right.xyz * (corner.x * size) + up.xyz * (corner.y * size);
+    }
+    float4 clip = mul(float4(at, 1.0), camera);
+    o.pos = float4(clip.x, clip.y, (clip.z + clip.w) * 0.5, clip.w);
+    o.corner = corner;
+    o.tint = tint;
+    return o;
+}
+
+float SceneDepth(int2 p) {
+    p = clamp(p, int2(view.xy), int2(view.xy + view.zw) - int2(1, 1));
+#if MSAA
+    return g_depth.Load(p, 0);
+#else
+    return g_depth.Load(int3(p, 0));
+#endif
+}
+
+float4 PSParticle(VSOut i) : SV_Target {
+    // (behind what is drawn there: hidden)
+    if (i.pos.z > SceneDepth(int2(i.pos.xy))) {
+        discard;
+    }
+    int kind = (int)misc.y;
+    float a;
+    if (kind == 1) {
+        a = (1.0 - abs(i.corner.x)) * saturate(1.2 - abs(i.corner.y));
+    } else if (kind == 2) {
+        a = saturate((1.0 - dot(i.corner, i.corner)) * 5.0);
+    } else {
+        a = saturate(1.0 - dot(i.corner, i.corner));
+        a *= a;
+    }
+    return float4(i.tint.rgb, i.tint.a * a);
+}
+)";
+
+void GfxRenderingAPIDX11::ApplyParticles(const float camera[4][4], const float cameraInverse[4][4],
+                                         const float* params, const int viewport[4]) {
+    if (mParticleFailed || mCurrentFramebuffer < 0 || mCurrentFramebuffer >= (int)mFrameBuffers.size() ||
+        mFeatureLevel < D3D_FEATURE_LEVEL_10_0) {
+        return;
+    }
+    FramebufferDX11& target = mFrameBuffers[mCurrentFramebuffer];
+    const TextureData& colour = mTextures[target.texture_id];
+    if (target.render_target_view.Get() == nullptr || target.depth_stencil_srv.Get() == nullptr ||
+        colour.texture.Get() == nullptr || colour.width < 64 || colour.height < 64) {
+        return;
+    }
+    const int kinds = params[0] < 4.0f ? (int)params[0] : 4;
+    if (kinds <= 0) {
+        return;
+    }
+    const int multisampled = target.msaa_level > 1 ? 1 : 0;
+
+    struct ParticleCB {
+        float camera[16];
+        float view[4];
+        float misc[4];
+        float box[4];
+        float colour[4];
+        float move[4];
+        float eye[4];
+        float right[4];
+        float up[4];
+    };
+
+    if (mParticleVs.Get() == nullptr || mParticlePs[multisampled].Get() == nullptr) {
+        std::string source = sParticleShaderSource;
+        {
+            std::ifstream file("mergeship_particles.hlsl", std::ios::binary);
+            if (file) {
+                source.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+                SPDLOG_INFO("Particles: the shader is read from mergeship_particles.hlsl ({} bytes)", source.size());
+            }
+        }
+        const D3D_SHADER_MACRO plain[2] = { { "MSAA", "0" }, { nullptr, nullptr } };
+        const D3D_SHADER_MACRO sampled[2] = { { "MSAA", multisampled ? "1" : "0" }, { nullptr, nullptr } };
+        ComPtr<ID3DBlob> code, errors;
+        if (mParticleVs.Get() == nullptr) {
+            if (FAILED(mD3dCompile(source.c_str(), source.size(), nullptr, plain, nullptr, "VSParticle", "vs_4_0",
+                                   D3DCOMPILE_OPTIMIZATION_LEVEL2, 0, code.GetAddressOf(),
+                                   errors.GetAddressOf())) ||
+                FAILED(mDevice->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+                                                   mParticleVs.GetAddressOf()))) {
+                SPDLOG_ERROR("Particles: the vertex shader failed: {}",
+                             errors.Get() != nullptr ? (const char*)errors->GetBufferPointer() : "no message");
+                mParticleFailed = true;
+                return;
+            }
+        }
+        code.Reset();
+        errors.Reset();
+        if (FAILED(mD3dCompile(source.c_str(), source.size(), nullptr, sampled, nullptr, "PSParticle",
+                               multisampled ? "ps_4_1" : "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL2, 0,
+                               code.GetAddressOf(), errors.GetAddressOf())) ||
+            FAILED(mDevice->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+                                              mParticlePs[multisampled].GetAddressOf()))) {
+            SPDLOG_ERROR("Particles: the shader failed: {}",
+                         errors.Get() != nullptr ? (const char*)errors->GetBufferPointer() : "no message");
+            mParticleFailed = true;
+            return;
+        }
+    }
+    if (mParticleCb.Get() == nullptr) {
+        D3D11_BUFFER_DESC desc;
+        ZeroMemory(&desc, sizeof(desc));
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.ByteWidth = sizeof(ParticleCB);
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        // laid over by its alpha, and added (what glows); the framebuffer's alpha stays
+        D3D11_BLEND_DESC over;
+        ZeroMemory(&over, sizeof(over));
+        over.RenderTarget[0].BlendEnable = true;
+        over.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+        over.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        over.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        over.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+        over.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+        over.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        over.RenderTarget[0].RenderTargetWriteMask =
+            D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+        D3D11_BLEND_DESC add = over;
+        add.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+        D3D11_DEPTH_STENCIL_DESC depth;
+        ZeroMemory(&depth, sizeof(depth));
+        depth.DepthEnable = false;
+        depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        depth.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        D3D11_RASTERIZER_DESC raster;
+        ZeroMemory(&raster, sizeof(raster));
+        raster.FillMode = D3D11_FILL_SOLID;
+        raster.CullMode = D3D11_CULL_NONE;
+        raster.DepthClipEnable = true;
+        raster.ScissorEnable = false;
+        if (FAILED(mDevice->CreateBuffer(&desc, nullptr, mParticleCb.GetAddressOf())) ||
+            FAILED(mDevice->CreateBlendState(&over, mParticleBlend[0].GetAddressOf())) ||
+            FAILED(mDevice->CreateBlendState(&add, mParticleBlend[1].GetAddressOf())) ||
+            (mWaterDepthOff.Get() == nullptr &&
+             FAILED(mDevice->CreateDepthStencilState(&depth, mWaterDepthOff.GetAddressOf()))) ||
+            (mWaterRaster.Get() == nullptr &&
+             FAILED(mDevice->CreateRasterizerState(&raster, mWaterRaster.GetAddressOf())))) {
+            mParticleCb.Reset();
+            mParticleFailed = true;
+            return;
+        }
+    }
+
+    ParticleCB cb;
+    memset(&cb, 0, sizeof(cb));
+    memcpy(cb.camera, camera, sizeof(cb.camera));
+    // (the game's viewport counts its y from the bottom, as SetViewport takes it)
+    cb.view[0] = (float)viewport[0];
+    cb.view[1] = (float)((int)colour.height - viewport[1] - viewport[3]);
+    cb.view[2] = viewport[2] > 0 ? (float)viewport[2] : (float)colour.width;
+    cb.view[3] = viewport[3] > 0 ? (float)viewport[3] : (float)colour.height;
+    // the eye, and the picture's right and up in the world (points of the picture back into the world)
+    const auto unproject = [&](float x, float y, float z, float out[3]) {
+        float v[4] = { x, y, z, 1.0f };
+        float r[4] = {};
+        for (int j = 0; j < 4; j++) {
+            for (int k = 0; k < 4; k++) {
+                r[j] += v[k] * cameraInverse[k][j];
+            }
+        }
+        for (int j = 0; j < 3; j++) {
+            out[j] = r[3] != 0.0f ? r[j] / r[3] : 0.0f;
+        }
+    };
+    const auto direction = [&](float ax, float ay, float bx, float by, float out[4]) {
+        float a[3], b[3];
+        unproject(ax, ay, 0.0f, a);
+        unproject(bx, by, 0.0f, b);
+        const float d[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+        const float length = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        for (int j = 0; j < 3; j++) {
+            out[j] = length > 0.0f ? d[j] / length : 0.0f;
+        }
+    };
+    unproject(0.0f, 0.0f, -1.0f, cb.eye);
+    direction(-1.0f, 0.0f, 1.0f, 0.0f, cb.right);
+    direction(0.0f, -1.0f, 0.0f, 1.0f, cb.up);
+    cb.misc[0] = params[1];
+    cb.misc[3] = params[4];
+    cb.move[0] = params[2];
+    cb.move[1] = params[3];
+
+    ID3D11ShaderResourceView* const nothing[1] = { nullptr };
+    mContext->PSSetShaderResources(0, 1, nothing);
+    mContext->OMSetRenderTargets(1, target.render_target_view.GetAddressOf(), nullptr);
+    D3D11_VIEWPORT area = { cb.view[0], cb.view[1], cb.view[2], cb.view[3], 0.0f, 1.0f };
+    mContext->RSSetViewports(1, &area);
+    mContext->RSSetState(mWaterRaster.Get());
+    mContext->OMSetDepthStencilState(mWaterDepthOff.Get(), 0);
+    mContext->IASetInputLayout(nullptr);
+    mContext->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    mContext->VSSetShader(mParticleVs.Get(), nullptr, 0);
+    mContext->PSSetShader(mParticlePs[multisampled].Get(), nullptr, 0);
+    mContext->VSSetConstantBuffers(0, 1, mParticleCb.GetAddressOf());
+    mContext->PSSetConstantBuffers(0, 1, mParticleCb.GetAddressOf());
+    ID3D11ShaderResourceView* depthView[1] = { target.depth_stencil_srv.Get() };
+    mContext->PSSetShaderResources(0, 1, depthView);
+    for (int k = 0; k < kinds; k++) {
+        const float* kind = &params[8 + k * 12];
+        const int count = kind[1] < 4000.0f ? (int)kind[1] : 4000;
+        if (kind[0] < 1.0f || count <= 0) {
+            continue;
+        }
+        cb.misc[1] = kind[0];
+        cb.box[0] = kind[2];
+        cb.box[1] = kind[3];
+        cb.box[2] = kind[4];
+        cb.box[3] = kind[9];
+        cb.colour[0] = kind[5];
+        cb.colour[1] = kind[6];
+        cb.colour[2] = kind[7];
+        cb.colour[3] = kind[8];
+        cb.move[2] = kind[10];
+        D3D11_MAPPED_SUBRESOURCE ms;
+        ZeroMemory(&ms, sizeof(ms));
+        if (FAILED(mContext->Map(mParticleCb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+            continue;
+        }
+        memcpy(ms.pData, &cb, sizeof(cb));
+        mContext->Unmap(mParticleCb.Get(), 0);
+        // (motes, fireflies and embers give light: added; the rest laid over)
+        const bool glows = kind[0] >= 3.0f && kind[0] < 6.0f;
+        mContext->OMSetBlendState(mParticleBlend[glows ? 1 : 0].Get(), nullptr, 0xFFFFFFFF);
+        mContext->Draw((UINT)count * 6, 0);
+    }
+
+    // everything back as the triangles' drawing has it
+    ID3D11Buffer* const noBuffer[1] = { nullptr };
+    mContext->VSSetConstantBuffers(0, 1, noBuffer);
+    mContext->PSSetShaderResources(0, 1, nothing);
+    ID3D11Buffer* buffers[3] = { mPerFrameCb.Get(), mPerDrawCb.Get(), mPerPrimDepthCb.Get() };
+    mContext->PSSetConstantBuffers(0, 3, buffers);
+    mContext->OMSetRenderTargets(1, target.render_target_view.GetAddressOf(),
+                                 target.has_depth_buffer ? target.depth_stencil_view.Get() : nullptr);
+    for (int i = 0; i < SHADER_MAX_TEXTURES; i++) {
+        mLastResourceViews[i].Reset();
+    }
+    mLastDepthTest = -1;
+    mLastDepthMask = -1;
+    mLastZmodeDecal = -1;
+    mLastShaderProgram = nullptr;
+    mLastBlendState = nullptr;
+    mLastVertexBufferStride = 0;
+    mLastPrimitaveTopology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+}
+
+// (interpreter.cpp, G_REGS_EX 18: the particles, on the Direct3D 11 backend only)
+void MergeShipApplyParticles(GfxRenderingAPI* rapi, const float camera[4][4], const float cameraInverse[4][4],
+                             const float* params, const int viewport[4]) {
+    if (GfxRenderingAPIDX11* dx = dynamic_cast<GfxRenderingAPIDX11*>(rapi); dx != nullptr) {
+        dx->ApplyParticles(camera, cameraInverse, params, viewport);
+    }
+}
+
 // A copy of the framebuffer in use as it is now, one sample a pixel, for a pass that reads the picture it writes
 // (mSceneCopySrv). It is kept from frame to frame and let go when it has not been asked for in a while. false: none
 // could be made.
@@ -2007,19 +2959,29 @@ bool GfxRenderingAPIDX11::CopyScene() {
 // MergeShip2, the finished picture's glow and look (gfx_rendering_api.h, ApplyPost). A file mergeship_post.hlsl
 // beside the program stands in for this source (for trying a change without a build).
 static const char* sPostShaderSource = R"(
+#ifndef MERGESHIP_ATMOSPHERE
+#define MERGESHIP_ATMOSPHERE 1
+#endif
 cbuffer PostCB : register(b0) {
     row_major float4x4 cameraInverse; // a point of the picture (x and y from -1 to 1 with y up, depth from -1 to 1)
                                       // back into the world
     float4 view;  // the part of the framebuffer the world is drawn into: left, top, width, height (pixels)
-    float4 size;  // xy: a texel of the picture being read, in its own 0-to-1 measure; zw: unused
+    float4 size;  // xy: a texel of the picture being read, in its own 0-to-1 measure; zw: accumulated wind offset
     float4 glow;  // x: how bright a thing must be to glow (0 to 1), y: how strongly the glow is laid over the
-                  // picture (0: none), z: unused, w: unused
+                  // picture (0: none), z: keep picture grain with atmosphere, w: unused
     float4 look;  // x: how much of the film's curve (0: none), y: saturation (1: as it is), z: how dark the corners
                   // go (0: not at all), w: how much of the grade (cool shadows, warm lights; 0: none)
     float4 focus; // x: how strongly what is out of focus is blurred (0: nothing is), y: the distance in focus (the
                   // world's units from the eye), z: how far either side of it stays sharp, w: over how much further
                   // the blur grows to its full
-    float4 spare[7];
+    // MergeShip2: params 20..47, followed by 12..19. The original picture constants keep their offsets.
+    float4 air;       // haze, mist, shafts, clouds
+    float4 fogRange;  // fog colour and the distance over which it gathers
+    float4 sunWind;   // sun in viewport UV, wind velocity in noise cells per second
+    float4 ground[4]; // world-space floor heights in rows
+    float4 terrain;   // ground grid origin XZ, daylight, twilight
+    float4 sunEdges;  // world sun direction, edge smoothing
+
 };
 Texture2D g_a : register(t0); // the picture being read
 Texture2D g_b : register(t1); // (the last pass) the glow
@@ -2098,11 +3060,158 @@ float3 World(int2 p, float depth) {
     return at.xyz / at.w;
 }
 
+// MergeShip2: these routines only run in the finished world picture. The plain picture shader leaves them out.
+#if MERGESHIP_ATMOSPHERE
+float PostLuma(float3 c) {
+    return dot(c, float3(0.299, 0.587, 0.114));
+}
+
+float3 PostSmoothEdges(float2 uv, float3 centre) {
+    float2 h = size.xy;
+    float nw = PostLuma(g_a.SampleLevel(g_linear, uv - h, 0).rgb);
+    float ne = PostLuma(g_a.SampleLevel(g_linear, uv + float2(h.x, -h.y), 0).rgb);
+    float sw = PostLuma(g_a.SampleLevel(g_linear, uv + float2(-h.x, h.y), 0).rgb);
+    float se = PostLuma(g_a.SampleLevel(g_linear, uv + h, 0).rgb);
+    float mid = PostLuma(centre);
+    float lo = min(mid, min(min(nw, ne), min(sw, se)));
+    float hi = max(mid, max(max(nw, ne), max(sw, se)));
+    [branch] if (hi - lo >= max(0.045, hi * 0.16)) {
+        // Follow the edge for at most three pixels. If the long taps leave its luma range, use the short pair.
+        float2 dir = float2(sw + se - nw - ne, nw + sw - ne - se);
+        float reduce = max((nw + ne + sw + se) / 32.0, 1.0 / 128.0);
+        dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), -3.0, 3.0) * h;
+        float3 a = (g_a.SampleLevel(g_linear, uv - dir / 6.0, 0).rgb +
+                    g_a.SampleLevel(g_linear, uv + dir / 6.0, 0).rgb) * 0.5;
+        float3 b = a * 0.5 + (g_a.SampleLevel(g_linear, uv - dir * 0.5, 0).rgb +
+                              g_a.SampleLevel(g_linear, uv + dir * 0.5, 0).rgb) * 0.25;
+        float lum = PostLuma(b);
+        centre = lerp(centre, lum < lo || lum > hi ? a : b, 0.8);
+    }
+    return centre;
+}
+
+float PostHash(float2 cell) {
+    // A tile of 256 cells lets the wind clock wrap without a seam.
+    cell -= floor(cell / 256.0) * 256.0;
+    float3 q = frac(cell.xyx * float3(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yzx + 33.33);
+    return frac((q.x + q.y) * q.z);
+}
+
+float PostNoise(float2 at) {
+    float2 cell = floor(at);
+    float2 f = frac(at);
+    f = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(PostHash(cell), PostHash(cell + float2(1, 0)), f.x),
+                lerp(PostHash(cell + float2(0, 1)), PostHash(cell + 1.0), f.x), f.y);
+}
+
+float PostMistFloor(float2 xz) {
+    float2 grid = clamp((xz - terrain.xy) / 1600.0, 0.0, 3.0);
+    int2 cell = min(int2(grid), int2(2, 2));
+    float2 f = grid - cell;
+    float4 row = lerp(ground[cell.y], ground[cell.y + 1], f.y);
+    return lerp(row[cell.x], row[cell.x + 1], f.x);
+}
+
+float3 PostShafts(float2 pixel) {
+    float2 sun = view.xy + sunWind.xy * view.zw;
+    float2 delta = sun - pixel;
+    float reach = saturate(1.0 - length(delta) / (view.w * 0.85));
+    float3 light = 0.0;
+    [branch] if (reach > 0.0) {
+        // Sample around the disc as well, so a wall hiding the whole sun extinguishes the surrounding rays.
+        float2 disc = clamp(sun, view.xy + 0.5, view.xy + view.zw - 0.5);
+        float radius = view.w * 0.024;
+        float visible = 0.0;
+        [unroll] for (int k = 0; k < 8; ++k) {
+            float angle = k * 0.78539816;
+            float2 offset = float2(cos(angle), sin(angle)) * radius;
+            visible += (SceneDepth(int2(disc + offset)) >= 0.9999995) ? 0.125 : 0.0;
+        }
+        // A bright fence or wall cannot become a light source. Off-screen taps contribute no light either.
+        [branch] if (visible > 0.0) {
+            [loop] for (int j = 0; j < 20; ++j) {
+                float t = (j + 0.5) / 20.0;
+                float2 tap = pixel + t * delta;
+                if (all(tap >= view.xy) && all(tap < view.xy + view.zw) && SceneDepth(int2(tap)) >= 0.9999995) {
+                    float3 sky = g_a.SampleLevel(g_linear, tap * size.xy, 0).rgb;
+                    light += sky * smoothstep(0.28, 0.80, PostLuma(sky)) * (0.5 + t);
+                }
+            }
+            light *= visible;
+        }
+    }
+    return light * (air.z * reach * reach * 0.65 / 20.0);
+}
+
+float3 PostAtmosphere(float3 c, float2 pixel) {
+    int2 p = int2(pixel);
+    float depth = SceneDepth(p);
+    float skyPart = depth >= 0.9999995 ? 1.0 : 0.0;
+#if MSAA
+    // The scene copy is already resolved. Only the sky's share of a fence or leaf edge should take a cloud.
+    uint width, height, samples;
+    g_depth.GetDimensions(width, height, samples);
+    [loop] for (uint s = 1; s < samples; ++s) {
+        float z = g_depth.Load(p, s);
+        skyPart += z >= 0.9999995 ? 1.0 : 0.0;
+        depth = min(depth, z);
+    }
+    skyPart /= samples;
+#endif
+    float day = terrain.z, dusk = terrain.w;
+    float3 sunlight = lerp(lerp(float3(0.12, 0.16, 0.28), float3(0.93, 0.95, 1.0), day),
+                           float3(0.98, 0.68, 0.57), dusk * 0.85);
+    sunlight = lerp(sunlight, fogRange.rgb, 0.19);
+    float3 skyColour = c;
+    [branch] if (skyPart > 0.0) {
+        [branch] if (air.w > 0.0) {
+            // Intersect the view ray with a high cloud layer. Turning the camera leaves the clouds in the sky.
+            float3 ray = normalize(World(p, 0.75) - World(p, 0.0));
+            float horizon = smoothstep(0.015, 0.20, ray.y);
+            float2 cloud = ray.xz * (2.7 / max(ray.y, 0.12)) - size.zw;
+            float n = PostNoise(cloud) * 0.57 + PostNoise(cloud * 2.0 + 17.0) * 0.29 +
+                      PostNoise(cloud * 4.0 - 9.0) * 0.14;
+            skyColour = lerp(c, sunlight, smoothstep(0.43, 0.75, n) * horizon * air.w * 0.66);
+        }
+        [branch] if (air.z > 0.0) skyColour += (1.0 - skyColour) * PostShafts(pixel);
+    }
+    [branch] if (skyPart < 1.0 && (air.x > 0.0 || air.y > 0.0)) {
+        float3 world = World(p, depth);
+        float4 eyeH = mul(float4(0, 0, -1, 1), cameraInverse);
+        float3 eye = eyeH.xyz / eyeH.w;
+        float distanceToEye = length(world - eye);
+        float3 fog = lerp(fogRange.rgb, sunlight, 0.17);
+        if (air.x > 0.0) {
+            float column = max(distanceToEye - 90.0, 0.0) / fogRange.w;
+            float height = exp2(-max(world.y - eye.y, 0.0) / 1000.0);
+            c = lerp(c, fog, (1.0 - exp2(-column)) * height * air.x * 0.70);
+        }
+        [branch] if (air.y > 0.0) {
+            // Stay inside the ground samples shared across camera steps. Nearby faces and Link remain clear.
+            float range = smoothstep(65.0, 480.0, distanceToEye) *
+                          (1.0 - smoothstep(1100.0, 1550.0, distance(world.xz, eye.xz)));
+            float above = max(0.0, world.y - PostMistFloor(world.xz));
+            float drift = PostNoise(world.xz / 370.0 - size.zw);
+            float mist = exp2(-above / 95.0) * range * (0.55 + 0.45 * drift);
+            float light = lerp(0.73, 0.22, day) + 0.44 * dusk;
+            c = lerp(c, lerp(fog, sunlight, 0.52), saturate(mist * light * air.y));
+        }
+    }
+    return lerp(c, skyColour, skyPart);
+}
+#endif
+
 // The finished picture: what is out of focus blurred, the glow laid over it, and the look: a film's curve (deeper
 // darks, the middle where it was, the bright parts running out softly), cooler shadows and warmer lights, colours a
 // little fuller, the corners a little darker.
 float4 PSFinal(VSOut i) : SV_Target {
     float3 c = g_a.Sample(g_linear, i.uv).rgb;
+#if MERGESHIP_ATMOSPHERE
+    bool inView = all(i.pos.xy >= view.xy) && all(i.pos.xy < view.xy + view.zw);
+    [branch] if (sunEdges.w > 0.0 && inView) c = PostSmoothEdges(i.uv, c);
+#endif
     if (focus.x > 0.0) {
         int2 p = int2(i.pos.xy);
         float depth = SceneDepth(p);
@@ -2115,6 +3224,9 @@ float4 PSFinal(VSOut i) : SV_Target {
             c = lerp(c, lerp(soft, softer, saturate(blur * 2.0 - 1.0)), saturate(blur * 2.0));
         }
     }
+#if MERGESHIP_ATMOSPHERE
+    [branch] if (any(air > 0.0) && inView) c = PostAtmosphere(c, i.pos.xy);
+#endif
     if (glow.y > 0.0) {
         // (laid over as light is: what is bright already takes less of it, so nothing burns out flat)
         float3 halo = g_b.Sample(g_linear, i.uv).rgb * (glow.y * 0.25);
@@ -2137,12 +3249,16 @@ float4 PSFinal(VSOut i) : SV_Target {
     }
     // (a grain finer than the screen's steps, so that the curve leaves no bands in a sky)
     float grain = frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715)))) - 0.5;
+#if MERGESHIP_ATMOSPHERE
+    if (glow.z == 0.0) return float4(saturate(c), 1.0);
+#endif
     c += grain / 255.0;
     return float4(saturate(c), 1.0);
 }
 )";
 
 void GfxRenderingAPIDX11::ApplyPost(const float cameraInverse[4][4], const float params[48], const int viewport[4]) {
+    sSmoothCutoutRenderer = nullptr; // MergeShip2: the world's cutouts are finished before the HUD and text
     if (mPostFailed || mCurrentFramebuffer < 0 || mCurrentFramebuffer >= (int)mFrameBuffers.size() ||
         mFeatureLevel < D3D_FEATURE_LEVEL_10_0) {
         return;
@@ -2158,6 +3274,36 @@ void GfxRenderingAPIDX11::ApplyPost(const float cameraInverse[4][4], const float
     // (what is out of focus is found by the framebuffer's depth)
     const bool focuses = params[8] > 0.0f && target.depth_stencil_srv.Get() != nullptr;
 
+    // MergeShip2: play supplies the sun's screen position. Project its direction again for the exact
+    // camera used to draw this frame, including the widescreen correction and any interpolation.
+    const bool hasDepth = target.depth_stencil_srv.Get() != nullptr;
+    float sunU = params[28], sunV = params[29], shafts = hasDepth ? params[22] : 0.0f;
+    if (shafts > 0.0f) {
+        DirectX::XMFLOAT4X4 inverse;
+        memcpy(&inverse, cameraInverse, sizeof(inverse));
+        DirectX::XMVECTOR det;
+        auto camera = DirectX::XMMatrixInverse(&det, DirectX::XMLoadFloat4x4(&inverse));
+        auto direction = DirectX::XMVectorSet(params[16], params[17], params[18], 0.0f);
+        auto clip = DirectX::XMVector4Transform(direction, camera);
+        if (DirectX::XMVectorGetX(det) != 0.0f) {
+            float w = DirectX::XMVectorGetW(clip);
+            if (w > 0.001f) {
+                sunU = 0.5f + 0.5f * DirectX::XMVectorGetX(clip) / w;
+                sunV = 0.5f - 0.5f * DirectX::XMVectorGetY(clip) / w;
+            } else {
+                shafts = 0.0f;
+            }
+        }
+        float outside = fmaxf(fabsf(sunU - 0.5f), fabsf(sunV - 0.5f)) - 0.5f;
+        shafts *= 1.0f - std::clamp(outside / 0.18f, 0.0f, 1.0f);
+    }
+    const bool air = hasDepth && (params[20] > 0 || params[21] > 0 || shafts > 0 || params[23] > 0);
+    const bool atmosphere = air || params[19] > 0;
+    const bool picture = glows || focuses || params[4] > 0 || params[6] > 0;
+    if (!atmosphere && !picture && (params[19] || params[20] || params[21] || params[22] || params[23])) {
+        return;
+    }
+
     struct PostCB {
         float cameraInverse[16];
         float view[4];
@@ -2166,9 +3312,21 @@ void GfxRenderingAPIDX11::ApplyPost(const float cameraInverse[4][4], const float
         float look[4];
         float focus[4];
         float spare[7][4];
+        float terrain[4], sunEdges[4];
     };
 
-    if (mPostVs.Get() == nullptr || mPostFinalPs[multisampled].Get() == nullptr) {
+    // MergeShip2: keep the plain shader for frames with only the original effects. The extra shader lives
+    // with the pass's vertex shader, which owns a reference for each depth texture type.
+    static const GUID atmosphereShaderId[2] = {
+        { 0x6472279c, 0x8df4, 0x468a, { 0xbc, 0x7f, 0x4a, 0xec, 0xfa, 0x78, 0x82, 0x1e } },
+        { 0x24cce7a0, 0x81bd, 0x493b, { 0x9c, 0x6f, 0x37, 0x83, 0x2f, 0x7b, 0xbf, 0x98 } }
+    };
+    ComPtr<ID3D11PixelShader> atmospherePs;
+    if (atmosphere && mPostVs) {
+        UINT bytes = sizeof(ID3D11PixelShader*);
+        mPostVs->GetPrivateData(atmosphereShaderId[multisampled], &bytes, atmospherePs.GetAddressOf());
+    }
+    if (!mPostFinalPs[multisampled] || (atmosphere && !atmospherePs)) {
         std::string source = sPostShaderSource;
         {
             std::ifstream file("mergeship_post.hlsl", std::ios::binary);
@@ -2179,7 +3337,8 @@ void GfxRenderingAPIDX11::ApplyPost(const float cameraInverse[4][4], const float
             }
         }
         const D3D_SHADER_MACRO plain[2] = { { "MSAA", "0" }, { nullptr, nullptr } };
-        const D3D_SHADER_MACRO sampled[2] = { { "MSAA", multisampled ? "1" : "0" }, { nullptr, nullptr } };
+        D3D_SHADER_MACRO sampled[] = { { "MSAA", multisampled ? "1" : "0" },
+                                      { "MERGESHIP_ATMOSPHERE", "0" }, { nullptr, nullptr } };
         const auto pixel = [&](const char* entry, const D3D_SHADER_MACRO* macros, const char* level,
                                ID3D11PixelShader** to) -> bool {
             ComPtr<ID3DBlob> code, errors;
@@ -2214,9 +3373,18 @@ void GfxRenderingAPIDX11::ApplyPost(const float cameraInverse[4][4], const float
             }
         }
         // (a multisampled texture is read by a shader of level 4.1)
-        if (!pixel("PSFinal", sampled, multisampled ? "ps_4_1" : "ps_4_0", mPostFinalPs[multisampled].GetAddressOf())) {
+        const char* profile = multisampled ? "ps_4_1" : "ps_4_0";
+        if (!mPostFinalPs[multisampled] && !pixel("PSFinal", sampled, profile, mPostFinalPs[multisampled].GetAddressOf())) {
             mPostFailed = true;
             return;
+        }
+        if (atmosphere) {
+            sampled[1].Definition = "1";
+            if (!pixel("PSFinal", sampled, profile, atmospherePs.GetAddressOf())) {
+                // Keep the original picture effects usable if an edited atmosphere shader fails to compile.
+                atmospherePs = mPostFinalPs[multisampled];
+            }
+            mPostVs->SetPrivateDataInterface(atmosphereShaderId[multisampled], atmospherePs.Get());
         }
     }
     if (mPostCb.Get() == nullptr) {
@@ -2280,8 +3448,9 @@ void GfxRenderingAPIDX11::ApplyPost(const float cameraInverse[4][4], const float
     // what glows from a quarter down to a 64th (in a format with room over white and fine steps under it)
     D3D11_TEXTURE2D_DESC from;
     colour.texture->GetDesc(&from);
-    if (mPostSoft[0].texture.Get() == nullptr || mPostWidth != from.Width || mPostHeight != from.Height ||
-        mPostFormat != (uint32_t)from.Format) {
+    // MergeShip2: the air and edge filters only read the scene copy. Allocate the smaller pictures on demand.
+    if ((glows || focuses) && (!mPostSoft[0].texture || mPostWidth != from.Width || mPostHeight != from.Height ||
+                               mPostFormat != (uint32_t)from.Format)) {
         const auto make = [&](PostTarget& to, uint32_t width, uint32_t height, DXGI_FORMAT format) -> bool {
             to = PostTarget();
             D3D11_TEXTURE2D_DESC desc;
@@ -2333,7 +3502,7 @@ void GfxRenderingAPIDX11::ApplyPost(const float cameraInverse[4][4], const float
         mPostHeight = from.Height;
         mPostFormat = (uint32_t)from.Format;
     }
-    mPostIdle = 0;
+    if (glows || focuses) mPostIdle = 0;
     if (!CopyScene()) {
         return;
     }
@@ -2344,8 +3513,8 @@ void GfxRenderingAPIDX11::ApplyPost(const float cameraInverse[4][4], const float
     // (the game's viewport counts its y from the bottom, as SetViewport takes it)
     cb.view[0] = (float)viewport[0];
     cb.view[1] = (float)((int)colour.height - viewport[1] - viewport[3]);
-    cb.view[2] = viewport[2] > 0 ? (float)viewport[2] : (float)mPostWidth;
-    cb.view[3] = viewport[3] > 0 ? (float)viewport[3] : (float)mPostHeight;
+    cb.view[2] = viewport[2] > 0 ? (float)viewport[2] : (float)from.Width;
+    cb.view[3] = viewport[3] > 0 ? (float)viewport[3] : (float)from.Height;
     cb.glow[0] = params[0];
     cb.glow[1] = glows ? params[1] : 0.0f;
     cb.look[0] = params[4];
@@ -2356,6 +3525,29 @@ void GfxRenderingAPIDX11::ApplyPost(const float cameraInverse[4][4], const float
     cb.focus[1] = params[9];
     cb.focus[2] = params[10];
     cb.focus[3] = params[11];
+    if (atmosphere) {
+        memcpy(cb.spare, params + 20, sizeof(cb.spare));
+        memcpy(cb.terrain, params + 12, sizeof(cb.terrain));
+        memcpy(cb.sunEdges, params + 16, sizeof(cb.sunEdges));
+        cb.glow[2] = picture ? 1.0f : 0.0f; // grain belongs to the original picture pass
+        if (!air) memset(cb.spare[0], 0, sizeof(cb.spare[0]));
+        cb.spare[0][2] = shafts;
+        cb.spare[2][0] = sunU;
+        cb.spare[2][1] = sunV;
+        if (air && (params[21] > 0 || params[23] > 0)) {
+            // MergeShip2: integrate the wind at display refresh, so a change in wind does not move the sky at once.
+            using Clock = std::chrono::steady_clock;
+            auto now = Clock::now();
+            static auto last = now;
+            static double driftX = 0.0, driftZ = 0.0;
+            double dt = fmin(std::chrono::duration<double>(now - last).count(), 0.1);
+            last = now;
+            driftX = fmod(driftX + params[30] * dt, 256.0);
+            driftZ = fmod(driftZ + params[31] * dt, 256.0);
+            cb.size[2] = (float)driftX;
+            cb.size[3] = (float)driftZ;
+        }
+    }
 
     mContext->RSSetState(mPostRaster.Get());
     mContext->OMSetDepthStencilState(mPostDepthOff.Get(), 0);
@@ -2410,8 +3602,8 @@ void GfxRenderingAPIDX11::ApplyPost(const float cameraInverse[4][4], const float
     }
 
     // the last pass, onto the framebuffer (its depth is read, so it is not bound for writing meanwhile)
-    cb.size[0] = 1.0f / (float)mPostWidth;
-    cb.size[1] = 1.0f / (float)mPostHeight;
+    cb.size[0] = 1.0f / (float)from.Width;
+    cb.size[1] = 1.0f / (float)from.Height;
     {
         D3D11_MAPPED_SUBRESOURCE ms;
         ZeroMemory(&ms, sizeof(ms));
@@ -2422,14 +3614,14 @@ void GfxRenderingAPIDX11::ApplyPost(const float cameraInverse[4][4], const float
     }
     mContext->PSSetShaderResources(0, 5, nothing);
     mContext->OMSetRenderTargets(1, target.render_target_view.GetAddressOf(), nullptr);
-    D3D11_VIEWPORT whole = { 0.0f, 0.0f, (float)mPostWidth, (float)mPostHeight, 0.0f, 1.0f };
+    D3D11_VIEWPORT whole = { 0.0f, 0.0f, (float)from.Width, (float)from.Height, 0.0f, 1.0f };
     mContext->RSSetViewports(1, &whole);
     mContext->OMSetBlendState(mPostKeepAlpha.Get(), nullptr, 0xFFFFFFFF);
-    mContext->PSSetShader(mPostFinalPs[multisampled].Get(), nullptr, 0);
+    mContext->PSSetShader(atmosphere ? atmospherePs.Get() : mPostFinalPs[multisampled].Get(), nullptr, 0);
     ID3D11ShaderResourceView* views[5] = { mSceneCopySrv.Get(), glows ? mPostGlow[0].view.Get() : nullptr,
                                            focuses ? mPostSoft[1].view.Get() : nullptr,
                                            focuses ? mPostSoft[2].view.Get() : nullptr,
-                                           focuses ? target.depth_stencil_srv.Get() : nullptr };
+                                           (focuses || air) ? target.depth_stencil_srv.Get() : nullptr };
     mContext->PSSetShaderResources(0, 5, views);
     mContext->Draw(3, 0);
 
@@ -2634,6 +3826,9 @@ std::string gfx_direct3d_common_build_shader(size_t& numFloats, const CCFeatures
         { "o_grayscale", cc_features.opt_grayscale },
         // MergeShip2 render styles (RenderStyle in interpreter.h)
         { "o_style", cc_features.render_style },
+        // MergeShip2: use the first visible colour texture as the height field (some materials use only tile 1).
+        { "o_relief", cc_features.render_style == 15 && (cc_features.usedTextures[0] || cc_features.usedTextures[1]) },
+        { "o_relief_tile", cc_features.usedTextures[0] ? 0 : 1 },
         { "o_shade_slot", cc_features.shade_slot },
         { "o_toon", (cc_features.render_style == RENDER_STYLE_TOON ||
                      cc_features.render_style == RENDER_STYLE_TOON_FLAT ||

@@ -14,6 +14,27 @@ extern "C" {
 #include "variables.h" // MergeShip2: IS_RANDO (the singleplayer options are locked on randomizer files)
 }
 
+// MergeShip2: the Skull Kid seed loader (SkullKid_* below)
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <regex>
+#include <thread>
+#include <nlohmann/json.hpp>
+#include <ship/Context.h>
+#include "soh/ShipInit.hpp"
+#include "soh/Enhancements/game-interactor/GameInteractor.h"
+#include "soh/Network/Anchor/Anchor.h"
+#include "soh/MergeShip/MergeShipTerminaRando.h" // MergeShip_Termina_UnwrapSeed
+#include "soh/Enhancements/randomizer/settings.h"   // (browser: the settings sent with a seed request)
+#ifdef __EMSCRIPTEN__
+#include <cstring>
+#include <emscripten/fetch.h> // (browser: the seed download)
+#include <emscripten.h>
+#endif
+bool MergeShip_HttpGet(const std::string& url, std::string& out, std::string& err, size_t maxBytes); // MergeShipMMExtract.cpp
+bool Rando_HandleSpoilerDrop(char* filePath);                                                          // randomizer.cpp
+
 // MergeShip2 -- the "Mergeship" menu: every Majora's Mask feature MergeShip adds is an optional
 // enhancement toggled here. Each option is the CVar its feature already reads; defaults match.
 
@@ -68,6 +89,411 @@ static const std::map<int32_t, const char*> sFdUnrestrictItemsValues = {
     { 1, "Deku Nuts, Bombs & Spells" },
     { 2, "All (Except Swords + Shields)" },
 };
+
+// MergeShip2 (user 2026-12-14: "find a way to load randomizer jsons thru discord"): Skull Kid, the seed bot in
+// Discord, posts every seed as a .json with a code (SK-XXXXXX), also kept at odysseyapp.fun/skullkid/seeds/. A code or
+// the .json's Discord link typed here is downloaded (MergeShip_HttpGet, a worker thread), saved in Randomizer/ and
+// loaded like a spoiler file dropped on the window (the next new save file plays it). With "Join the Seed's Anchor
+// Room" the Anchor room becomes skullkid-<code>, so everyone on one seed meets in one room (Anchor reconnects if on).
+namespace {
+struct SkullKidState {
+    std::mutex lock;
+    bool busy = false, ready = false;
+    std::string code, data, status;
+};
+SkullKidState* sSkullKid = new SkullKidState(); // (never freed: a download may outlive the menu)
+char sSkullKidInput[512] = "";
+
+std::string SkullKid_Case(std::string s, bool upper) {
+    for (char& c : s) {
+        c = (char)(upper ? toupper((unsigned char)c) : tolower((unsigned char)c));
+    }
+    return s;
+}
+
+// a code ("SK-4F7Q2D", "sk4f7q2d", "4F7Q2D") or a link to the .json -> the URL, and the code when there is one
+bool SkullKid_Resolve(std::string in, std::string& url, std::string& code, std::string& err) {
+    in = std::regex_replace(in, std::regex("^\\s+|\\s+$"), "");
+    std::smatch m;
+    if (std::regex_match(in, m, std::regex("^(?:[Ss][Kk]-?)?([A-Za-z0-9]{6})$"))) {
+        code = "SK-" + SkullKid_Case(m[1].str(), true);
+        url = "https://odysseyapp.fun/skullkid/seeds/" + code + ".json";
+#ifdef __EMSCRIPTEN__
+        // Inside Discord's Activity the page may only reach its own origin: the Skull Kid app's URL mapping
+        // "/" -> odysseyapp.fun/skullkid serves the same file at /seeds/<code>.json there.
+        if (emscripten_run_script_int("location.hostname.endsWith('.discordsays.com') ? 1 : 0") != 0) {
+            url = "/seeds/" + code + ".json";
+        }
+#endif
+        return true;
+    }
+    if (std::regex_match(in, std::regex("^https://(cdn\\.discordapp\\.com|media\\.discordapp\\.net|odysseyapp\\.fun)/\\S+$"))) {
+        url = in;
+        code = std::regex_search(in, m, std::regex("(SK-[A-Za-z0-9]{6})\\.json")) ? SkullKid_Case(m[1].str(), true) : "";
+        return true;
+    }
+    err = "Type a seed code like SK-4F7Q2D, or paste the .json's Discord link.";
+    return false;
+}
+
+// a finished download (any thread, or the Fetch API's callback): handed to the menu, which loads it
+void SkullKid_Done(const std::string& code, bool ok, std::string data, const std::string& err) {
+    std::lock_guard<std::mutex> g(sSkullKid->lock);
+    sSkullKid->busy = false;
+    sSkullKid->ready = ok;
+    sSkullKid->code = code;
+    sSkullKid->data = std::move(data);
+    if (!ok) {
+        sSkullKid->status = "Couldn't get the seed: " + err + ".";
+    }
+}
+
+void SkullKid_Start() {
+    std::string url, code, err;
+    if (!SkullKid_Resolve(sSkullKidInput, url, code, err)) {
+        std::lock_guard<std::mutex> g(sSkullKid->lock);
+        sSkullKid->status = err;
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> g(sSkullKid->lock);
+        if (sSkullKid->busy) {
+            return;
+        }
+        sSkullKid->busy = true;
+        sSkullKid->ready = false;
+        sSkullKid->status = "Fetching " + (code.empty() ? std::string("the seed") : code) + "...";
+    }
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // (browser, single-threaded: the Fetch API's callbacks instead of a worker thread)
+    emscripten_fetch_attr_t attr;
+    emscripten_fetch_attr_init(&attr);
+    strcpy(attr.requestMethod, "GET");
+    attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY | EMSCRIPTEN_FETCH_REPLACE;
+    attr.userData = new std::string(code);
+    attr.onsuccess = [](emscripten_fetch_t* fetch) {
+        std::string* code = static_cast<std::string*>(fetch->userData);
+        SkullKid_Done(*code, fetch->status == 200, std::string(fetch->data, (size_t)fetch->numBytes),
+                      fetch->status == 404 ? "no seed with that code" : "the server answered " + std::to_string(fetch->status));
+        delete code;
+        emscripten_fetch_close(fetch);
+    };
+    attr.onerror = [](emscripten_fetch_t* fetch) {
+        std::string* code = static_cast<std::string*>(fetch->userData);
+        SkullKid_Done(*code, false, std::string(),
+                      fetch->status == 404 ? "no seed with that code"
+                      : fetch->status == 0 ? "could not reach the server"
+                                           : "the server answered " + std::to_string(fetch->status));
+        delete code;
+        emscripten_fetch_close(fetch);
+    };
+    emscripten_fetch(&attr, url.c_str());
+#else
+    std::thread([url, code]() {
+        std::string data, err;
+        const bool ok = MergeShip_HttpGet(url, data, err, 32u << 20);
+        SkullKid_Done(code, ok, std::move(data), err);
+    }).detach();
+#endif
+}
+
+// (main thread, from the menu) a downloaded seed -> Randomizer/<code>.json, loaded like a dropped spoiler file
+void SkullKid_Finish() {
+    std::string code, data;
+    {
+        std::lock_guard<std::mutex> g(sSkullKid->lock);
+        if (!sSkullKid->ready) {
+            return;
+        }
+        sSkullKid->ready = false;
+        code = sSkullKid->code;
+        data = std::move(sSkullKid->data);
+    }
+    std::string status;
+    try {
+        const nlohmann::json file = nlohmann::json::parse(data);
+        const nlohmann::json& seed = MergeShip_Termina_UnwrapSeed(file);
+        if (!seed.contains("version") || !seed.contains("finalSeed")) {
+            throw std::runtime_error("it has no randomizer seed in it");
+        }
+        const std::string name =
+            code.empty() ? "discord-" + std::to_string(std::hash<std::string>{}(data) % 1000000000ull) : code;
+        const std::filesystem::path dir = Ship::Context::GetPathRelativeToAppDirectory("Randomizer");
+        std::filesystem::create_directories(dir);
+        std::string path = (dir / (name + ".json")).string();
+        {
+            std::ofstream out(path, std::ios::binary);
+            out.write(data.data(), (std::streamsize)data.size());
+        }
+        if (!Rando_HandleSpoilerDrop(path.data())) {
+            throw std::runtime_error("the randomizer didn't accept it");
+        }
+        status = "Loaded " + (code.empty() ? std::string("the seed") : code) + ". Make a new save file to play it.";
+        if (!code.empty() && CVarGetInteger(CVAR_ENHANCEMENT("MergeShip.SkullKidJoinRoom"), 1)) {
+            const std::string room = "skullkid-" + SkullKid_Case(code, false);
+            // (already in it -- the Discord page sets the seed's room before the game starts -- no reconnect)
+            const bool moved = room != CVarGetString(CVAR_REMOTE_ANCHOR("RoomId"), "");
+            CVarSetString(CVAR_REMOTE_ANCHOR("RoomId"), room.c_str());
+            if (moved && (Anchor::Instance != nullptr) && Anchor::Instance->isEnabled) {
+                Anchor::Instance->Disable();
+                Anchor::Instance->Enable();
+            }
+            status += " Anchor room: " + room + ".";
+        }
+        Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
+    } catch (const std::exception& e) {
+        status = std::string("That isn't a seed this game can load: ") + e.what() + ".";
+    }
+    std::lock_guard<std::mutex> g(sSkullKid->lock);
+    sSkullKid->status = status;
+}
+
+void SkullKid_Draw() {
+    SkullKid_Finish();
+    bool busy;
+    std::string status;
+    {
+        std::lock_guard<std::mutex> g(sSkullKid->lock);
+        busy = sSkullKid->busy;
+        status = sSkullKid->status;
+    }
+    ImGui::TextWrapped("Skull Kid, the seed bot on Discord, posts every seed as a .json with a code. Type the code "
+                       "(or paste the .json's link) and load it, then make a new save file.");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    const bool enter = ImGui::InputTextWithHint("##SkullKidCode", "SK-XXXXXX or a link to the .json", sSkullKidInput,
+                                                sizeof(sSkullKidInput), ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button(busy ? "Fetching...##SkullKidLoad" : "Load Seed##SkullKidLoad",
+                      ImVec2(ImGui::GetContentRegionAvail().x, 0)) ||
+        (enter && !busy)) {
+        SkullKid_Start();
+    }
+    ImGui::EndDisabled();
+    if (!status.empty()) {
+        ImGui::TextWrapped("%s", status.c_str());
+    }
+}
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+// The randomizer's Generate in the browser (randomizer.cpp GenerateRandomizer). The browser build runs on one thread,
+// and generating there froze the page for minutes (the PC takes ~30 s with Termina in the shuffle). Instead Skull Kid
+// makes it: this game's Randomizer settings (every setting of its menu and the starting inventory, the enabled tricks
+// and excluded locations) go to his request service (SkullKid/vps/skullkid_api.py, the options page's), the bot makes
+// the seed with MergeShip on PC, and the finished seed is downloaded and loaded like a typed code (SkullKid_Start).
+// The game keeps running meanwhile; the Skull Kid Seeds page shows the progress.
+struct SkullKidGen {
+    bool active = false, inFlight = false;
+    std::string id;
+    double nextPoll = 0.0;
+    int polls = 0;
+    void (*done)(bool) = nullptr;
+};
+SkullKidGen sGen;
+
+std::string SkullKid_ApiBase() {
+    // (inside Discord's Activity only the page's own origin: the app's mapping "/" -> odysseyapp.fun/skullkid)
+    return emscripten_run_script_int("location.hostname.endsWith('.discordsays.com') ? 1 : 0") != 0
+               ? "/api/"
+               : "https://odysseyapp.fun/skullkid/api/";
+}
+
+void SkullKid_SetStatus(const std::string& status) {
+    std::lock_guard<std::mutex> g(sSkullKid->lock);
+    sSkullKid->status = status;
+}
+
+void SkullKid_GenEnd(bool ok, const std::string& status) {
+    sGen.active = false;
+    sGen.inFlight = false;
+    if (!status.empty()) {
+        SkullKid_SetStatus(status);
+    }
+    if (sGen.done != nullptr) {
+        auto done = sGen.done;
+        sGen.done = nullptr;
+        done(ok);
+    }
+}
+
+struct SkullKidFetch {
+    std::string body;
+    void (*callback)(int status, const std::string& data);
+};
+
+void SkullKid_Fetch(const char* method, const std::string& url, std::string body,
+                    void (*callback)(int status, const std::string& data)) {
+    emscripten_fetch_attr_t attr;
+    emscripten_fetch_attr_init(&attr);
+    strcpy(attr.requestMethod, method);
+    attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY | EMSCRIPTEN_FETCH_REPLACE;
+    auto* request = new SkullKidFetch{ std::move(body), callback };
+    attr.userData = request;
+    static const char* sJsonHeaders[] = { "Content-Type", "application/json", nullptr };
+    if (!request->body.empty()) {
+        attr.requestHeaders = sJsonHeaders;
+        attr.requestData = request->body.data();
+        attr.requestDataSize = request->body.size();
+    }
+    auto finished = [](emscripten_fetch_t* fetch) {
+        auto* request = static_cast<SkullKidFetch*>(fetch->userData);
+        const std::string data = (fetch->data != nullptr) ? std::string(fetch->data, (size_t)fetch->numBytes) : "";
+        const int status = fetch->status;
+        auto callback = request->callback;
+        delete request;
+        emscripten_fetch_close(fetch);
+        callback(status, data);
+    };
+    attr.onsuccess = finished;
+    attr.onerror = finished;
+    emscripten_fetch(&attr, url.c_str());
+}
+
+void SkullKid_CollectSettings(const Rando::OptionGroup& group, nlohmann::json& out) {
+    if (group.GetContainsType() == Rando::OptionGroupType::SUBGROUP) {
+        for (const Rando::OptionGroup* sub : group.GetSubGroups()) {
+            if (sub != nullptr) {
+                SkullKid_CollectSettings(*sub, out);
+            }
+        }
+        return;
+    }
+    for (Rando::Option* option : group.GetOptions()) {
+        if (option == nullptr || option->GetCVarName().empty()) {
+            continue;
+        }
+        out[option->GetCVarName()] =
+            CVarGetInteger(option->GetCVarName().c_str(), (int32_t)option->GetMenuOptionDefault());
+    }
+}
+
+std::string SkullKid_Error(int status, const std::string& data) {
+    try {
+        const nlohmann::json j = nlohmann::json::parse(data);
+        if (j.contains("error") && j["error"].is_string()) {
+            return j["error"].get<std::string>();
+        }
+    } catch (...) {
+    }
+    return status == 0 ? std::string("could not reach Skull Kid") : "Skull Kid answered " + std::to_string(status);
+}
+
+// (every frame, from the frame hook) the request's state, every 3 s
+void SkullKid_GenPoll() {
+    if (!sGen.active || sGen.inFlight || sGen.id.empty() || emscripten_get_now() < sGen.nextPoll) {
+        return;
+    }
+    if (++sGen.polls > 300) { // 15 minutes
+        SkullKid_GenEnd(false, "Skull Kid never finished the seed. Try again later.");
+        return;
+    }
+    sGen.inFlight = true;
+    SkullKid_Fetch("GET", SkullKid_ApiBase() + "status/" + sGen.id, "", [](int status, const std::string& data) {
+        sGen.inFlight = false;
+        sGen.nextPoll = emscripten_get_now() + 3000.0;
+        if (status != 200) {
+            if (status == 0) {
+                return; // (the network blinked: ask again)
+            }
+            SkullKid_GenEnd(false, "Couldn't make the seed: " + SkullKid_Error(status, data) + ".");
+            return;
+        }
+        try {
+            const nlohmann::json j = nlohmann::json::parse(data);
+            const std::string state = j.value("state", "");
+            if (state == "queued") {
+                const int position = j.value("position", 1);
+                SkullKid_SetStatus(position > 1 ? "Skull Kid has " + std::to_string(position - 1) +
+                                                      " seed(s) to make before yours..."
+                                                : "Skull Kid is about to make your seed...");
+            } else if (state == "working") {
+                SkullKid_SetStatus("Skull Kid is making your seed (about half a minute)... Hee hee!");
+            } else if (state == "done") {
+                const std::string code = j.value("code", "");
+                SkullKid_GenEnd(true, "");
+                snprintf(sSkullKidInput, sizeof(sSkullKidInput), "%s", code.c_str());
+                SkullKid_Start(); // download and load it, like a typed code
+            } else {
+                SkullKid_GenEnd(false, "Couldn't make the seed: " + j.value("error", std::string("it failed")) + ".");
+            }
+        } catch (const std::exception& e) {
+            SkullKid_GenEnd(false, std::string("Couldn't read Skull Kid's answer: ") + e.what() + ".");
+        }
+    });
+}
+#endif
+
+// At start: a code the page handed over (odysseyapp.fun/mergeship/play/?seed=SK-XXXXXX puts it in the
+// MergeShip.SkullKidAutoLoad setting) is fetched and loaded; every frame, a finished download is loaded even with the
+// menu closed (the frame hook runs on the title and file select screens too).
+void SkullKid_Init() {
+    static bool sRegistered = false;
+    if (sRegistered) {
+        return;
+    }
+    sRegistered = true;
+    const char* pending = CVarGetString(CVAR_ENHANCEMENT("MergeShip.SkullKidAutoLoad"), "");
+    if ((pending != nullptr) && (pending[0] != '\0')) {
+        snprintf(sSkullKidInput, sizeof(sSkullKidInput), "%s", pending);
+        CVarClear(CVAR_ENHANCEMENT("MergeShip.SkullKidAutoLoad"));
+        SkullKid_Start();
+    }
+    GameInteractor::Instance->RegisterGameHook<GameInteractor::OnGameFrameUpdate>([]() {
+        SkullKid_Finish();
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        SkullKid_GenPoll();
+#endif
+    });
+}
+RegisterShipInitFunc sSkullKidInit(SkullKid_Init, {});
+} // namespace
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+// randomizer.cpp GenerateRandomizer (browser): Skull Kid makes the seed. -> false when a request is already on its way.
+// `done` runs when it's made (true; the download and load follow at once) or failed (false).
+bool SkullKid_GenerateSeed(const std::string& seed, void (*done)(bool)) {
+    if (sGen.active) {
+        return false;
+    }
+    nlohmann::json settings = nlohmann::json::object();
+    auto randoSettings = Rando::Settings::GetInstance();
+    for (RandomizerSettingGroupKey key : { RSG_MENU_SIDEBAR_LOGIC_ACCESS, RSG_MENU_SIDEBAR_DUNGEONS,
+                                           RSG_MENU_SIDEBAR_SHUFFLES, RSG_MENU_SIDEBAR_HINTS_TRAPS,
+                                           RSG_MENU_SIDEBAR_MERGESHIP, RSG_STARTING_INVENTORY }) {
+        SkullKid_CollectSettings(randoSettings->GetOptionGroup(key), settings);
+    }
+    nlohmann::json strings = nlohmann::json::object();
+    for (const char* name : { CVAR_RANDOMIZER_SETTING("EnabledTricks"), CVAR_RANDOMIZER_SETTING("ExcludedLocations") }) {
+        strings[name] = CVarGetString(name, "");
+    }
+    static const std::string sInstance =
+        "game-" + std::to_string((uint64_t)(emscripten_get_now() * 1000.0) ^ (uint64_t)(uintptr_t)&sGen);
+    const nlohmann::json body = { { "settings", settings }, { "strings", strings }, { "seed", seed },
+                                  { "instance", sInstance } };
+    sGen = SkullKidGen{};
+    sGen.active = true;
+    sGen.inFlight = true;
+    sGen.done = done;
+    SkullKid_SetStatus("Asking Skull Kid for a seed with your settings...");
+    SkullKid_Fetch("POST", SkullKid_ApiBase() + "request", body.dump(), [](int status, const std::string& data) {
+        sGen.inFlight = false;
+        if (status != 200) {
+            SkullKid_GenEnd(false, "Couldn't ask Skull Kid for a seed: " + SkullKid_Error(status, data) + ".");
+            return;
+        }
+        try {
+            sGen.id = nlohmann::json::parse(data).value("id", "");
+        } catch (...) {
+        }
+        if (sGen.id.empty()) {
+            SkullKid_GenEnd(false, "Skull Kid didn't take the request.");
+            return;
+        }
+        sGen.nextPoll = emscripten_get_now() + 2000.0;
+        SkullKid_SetStatus("Skull Kid got your settings...");
+    });
+    return true;
+}
+#endif
 
 void SohMenu::AddMenuMergeShip() {
     AddMenuEntry("Mergeship", CVAR_SETTING("Menu.MergeShipSidebarSection"));
@@ -386,12 +812,6 @@ void SohMenu::AddMenuMergeShip() {
         .Options(CheckboxOptions().DefaultValue(true).Tooltip(
             "Anchor (Network menu) sends which form you are in, and shows other players transformed: their form's "
             "model, size and animations, the Goron ball, the Deku flower and the Zora barrier."));
-    AddWidget(path, "One Anchor Connection for Both Worlds", WIDGET_CVAR_CHECKBOX)
-        .CVar(MS_CVAR_ANCHOR_SHARED_CONNECTION)
-        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
-            "In MergeShip2 (mergeship.exe), Hyrule and Termina share one Anchor connection: going through the door "
-            "never leaves the room, you keep your place and your client, and the world you are not in keeps "
-            "receiving its items and flags. Takes effect the next time Anchor is enabled. No effect in soh.exe."));
     AddWidget(path, "Receive Items From the Other World", WIDGET_CVAR_CHECKBOX)
         .CVar(MS_CVAR_ANCHOR_CROSS_WORLD_ITEMS)
         .Options(CheckboxOptions().DefaultValue(true).Tooltip(
@@ -694,6 +1114,38 @@ void SohMenu::AddMenuMergeShip() {
     AddSidebarEntry("Mergeship", path.sidebarName, 1);
     path.column = SECTION_COLUMN_1;
     AddWidget(path, "Render Styles", WIDGET_SEPARATOR_TEXT);
+    // MergeShip2 remaster: every effect below at once (the user, 2026-12-14: "think of it as we're remastering the
+    // game"), or none; each stays its own switch after.
+    {
+        static const char* sRemaster[] = {
+            "gMergeShip.Shadows",        "gMergeShip.SunWarmth",     "gMergeShip.RealLights",
+            "gMergeShip.AmbientShading", "gMergeShip.CloudShadows",  "gMergeShip.Relief",
+            "gMergeShip.GrassWind",      "gMergeShip.PlantsGiveWay", "gMergeShip.DistanceHaze",
+            "gMergeShip.LowMist",        "gMergeShip.SunShafts",     "gMergeShip.DriftingClouds",
+            "gMergeShip.SmoothEdges",    "gMergeShip.Glow",          "gMergeShip.FilmLook",
+            "gMergeShip.FocusBlur",      "gMergeShip.Water",         "gMergeShip.FloorReflections",
+            "gMergeShip.Particles",
+        };
+        AddWidget(path, "Remastered Look: All On", WIDGET_BUTTON)
+            .Options(ButtonOptions().Tooltip(
+                "Turns on every effect of this page (the plain picture's style stays as it is): shadows, light, "
+                "relief, wind, atmosphere, smooth edges, glow, water, reflections and particles."))
+            .Callback([](WidgetInfo& info) {
+                for (const char* name : sRemaster) {
+                    CVarSetInteger(name, 1);
+                }
+                CVarSetInteger("gMergeShip.RenderStyle", 0);
+                CVarSave();
+            });
+        AddWidget(path, "Remastered Look: All Off", WIDGET_BUTTON)
+            .Options(ButtonOptions().Tooltip("Turns every effect of this page off: the game as it was."))
+            .Callback([](WidgetInfo& info) {
+                for (const char* name : sRemaster) {
+                    CVarSetInteger(name, 0);
+                }
+                CVarSave();
+            });
+    }
     AddWidget(path, "Render Style", WIDGET_CVAR_COMBOBOX)
         .CVar("gMergeShip.RenderStyle")
         .Options(ComboboxOptions()
@@ -761,6 +1213,15 @@ void SohMenu::AddMenuMergeShip() {
         .Options(ComboboxOptions().ComboMap(sShadowDetailValues).DefaultIndex(2).Tooltip(
             "How fine the shadows' edges are. Lower is lighter on the graphics card (the shadow picture is 2, 8 "
             "or 32 MB of its memory)."));
+    // MergeShip2 surface relief from the world's own textures.
+    AddWidget(path, "Surface Relief", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.Relief")
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "Bring out the grain in Hyrule's walls and ground under the sun, moon or indoor light. "
+            "Requires Direct3D 11 and Render Style set to Off."));
+    AddWidget(path, "Relief Strength: %d%%", WIDGET_CVAR_SLIDER_INT)
+        .CVar("gMergeShip.ReliefStrength")
+        .Options(IntSliderOptions().Min(0).Max(100).DefaultValue(60).Tooltip("How strongly the grain catches the light."));
 
     // MergeShip2: more grass, and the wind in it (MergeShipPort3ds.cpp MergeShipPort3ds_DrawGrass; z_en_kusa.c;
     // libultraship moves it).
@@ -781,6 +1242,46 @@ void SohMenu::AddMenuMergeShip() {
         .Options(CheckboxOptions().DefaultValue(false).Tooltip(
             "The added grass, and the game's own grass and bushes, sway in a wind that crosses the land in waves. "
             "It moves on every drawn frame, as smoothly as the picture itself."));
+    AddWidget(path, "Plants Give Way", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.PlantsGiveWay")
+        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
+            "With the wind on: grass, bushes and trees bend away from Link as he walks, runs or rolls through them, "
+            "from Epona's legs, and from his blade as he swings it."));
+
+    // MergeShip2: Hyrule's air and edges, drawn before its fades, text and HUD (Direct3D 11).
+    AddWidget(path, "Atmosphere", WIDGET_SEPARATOR_TEXT);
+    AddWidget(path, "Distance Haze", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.DistanceHaze")
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "Distant hills and trees take on the colour of the air in Hyrule."));
+    AddWidget(path, "Distance Haze Strength: %d%%", WIDGET_CVAR_SLIDER_INT)
+        .CVar("gMergeShip.DistanceHazeStrength")
+        .Options(IntSliderOptions().Min(0).Max(100).DefaultValue(45));
+    AddWidget(path, "Low Mist", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.LowMist")
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "A low bank of mist follows the ground and lake in Hyrule's open country. It thins in daylight."));
+    AddWidget(path, "Low Mist Strength: %d%%", WIDGET_CVAR_SLIDER_INT)
+        .CVar("gMergeShip.LowMistStrength")
+        .Options(IntSliderOptions().Min(0).Max(100).DefaultValue(40));
+    AddWidget(path, "Sun Shafts", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.SunShafts")
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "Sunlight filters through gaps in the skyline when the sun is in view."));
+    AddWidget(path, "Sun Shafts Strength: %d%%", WIDGET_CVAR_SLIDER_INT)
+        .CVar("gMergeShip.SunShaftsStrength")
+        .Options(IntSliderOptions().Min(0).Max(100).DefaultValue(35));
+    AddWidget(path, "Drifting Clouds", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.DriftingClouds")
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "Thin clouds move with the wind across Hyrule's sky and catch the evening light."));
+    AddWidget(path, "Drifting Clouds Strength: %d%%", WIDGET_CVAR_SLIDER_INT)
+        .CVar("gMergeShip.DriftingCloudsStrength")
+        .Options(IntSliderOptions().Min(0).Max(100).DefaultValue(35));
+    AddWidget(path, "Smooth Edges", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.SmoothEdges")
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "Smooths high-contrast world edges. With MSAA, fences and leaves also get finer cutout edges."));
 
     // MergeShip2: the finished picture's glow and look (z_play.c Play_MergeShipPost; libultraship draws it).
     AddWidget(path, "Picture", WIDGET_SEPARATOR_TEXT);
@@ -813,6 +1314,42 @@ void SohMenu::AddMenuMergeShip() {
     AddWidget(path, "Background Blur Strength: %d%%", WIDGET_CVAR_SLIDER_INT)
         .CVar("gMergeShip.FocusBlurStrength")
         .Options(IntSliderOptions().Min(20).Max(100).DefaultValue(70).Tooltip("How strongly it is blurred."));
+    // MergeShip2 water (z_play.c Play_MergeShipWater; libultraship gfx_direct3d11.cpp ApplyWater)
+    AddWidget(path, "Water", WIDGET_SEPARATOR_TEXT);
+    AddWidget(path, "Real Water", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.Water")
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "Lakes, rivers, pools and moats look like water: the world and the sky are reflected in them (more the "
+            "flatter you look across), the bottom shows through, bent by moving ripples, the colour deepens with "
+            "the depth, the shores get foam and the sun and moon glint on the surface. Direct3D 11 only."));
+    AddWidget(path, "Water Strength: %d%%", WIDGET_CVAR_SLIDER_INT)
+        .CVar("gMergeShip.WaterStrength")
+        .Options(IntSliderOptions().Min(0).Max(100).DefaultValue(100).Tooltip(
+            "How much of it is laid over the game's own water."));
+    AddWidget(path, "Ripples: %d%%", WIDGET_CVAR_SLIDER_INT)
+        .CVar("gMergeShip.WaterRipples")
+        .Options(IntSliderOptions().Min(0).Max(200).DefaultValue(100).Tooltip("How rough the water's surface is."));
+    AddWidget(path, "Shore Foam", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.WaterFoam")
+        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Foam where the water is shallow along its shores."));
+    AddWidget(path, "Reflective Floors", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.FloorReflections")
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "Polished and frozen floors reflect what stands on them: the Temple of Time's marble, the Ice Cavern, "
+            "and Zora's Domain and Fountain frozen over; open ground shines a little while it rains. Direct3D 11 "
+            "only."));
+    // MergeShip2 weather and particles (z_play.c Play_MergeShipParticles; gfx_direct3d11.cpp ApplyParticles)
+    AddWidget(path, "Weather & Particles", WIDGET_SEPARATOR_TEXT);
+    AddWidget(path, "Life in the Air", WIDGET_CVAR_CHECKBOX)
+        .CVar("gMergeShip.Particles")
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "The air has life in it: heavier rain whenever it rains, leaves falling in the forests and Kakariko, "
+            "pollen drifting in the sun over open country, fireflies over fields and water at night, embers rising "
+            "around Death Mountain's crater, the Fire Temple and Goron City, dust in the Temple of Time's light. "
+            "Direct3D 11 only."));
+    AddWidget(path, "Particle Amount: %d%%", WIDGET_CVAR_SLIDER_INT)
+        .CVar("gMergeShip.ParticleAmount")
+        .Options(IntSliderOptions().Min(10).Max(200).DefaultValue(100).Tooltip("How many there are."));
 
     // The Zelda Engine mod's settings (soh/MergeShip/Engine): its HUD modes, after the 2026 remake's
     path.sidebarName = "Zelda Engine";
@@ -835,6 +1372,20 @@ void SohMenu::AddMenuMergeShip() {
         .Options(CheckboxOptions().DefaultValue(false).Tooltip(
             "Eye switches are hit by the hookshot (and longshot) as well as arrows and slingshot seeds. On in the "
             "Zelda Engine mod."));
+
+    // MergeShip2: seeds from Skull Kid, the Discord seed bot (SkullKid_Draw above)
+    path.sidebarName = "Skull Kid Seeds";
+    AddSidebarEntry("Mergeship", path.sidebarName, 1);
+    path.column = SECTION_COLUMN_1;
+    AddWidget(path, "Load a Seed from Discord", WIDGET_SEPARATOR_TEXT);
+    AddWidget(path, "Skull Kid Seed Loader##MergeShipSkullKid", WIDGET_CUSTOM).CustomFunction([](WidgetInfo& info) {
+        SkullKid_Draw();
+    });
+    AddWidget(path, "Join the Seed's Anchor Room", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("MergeShip.SkullKidJoinRoom"))
+        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
+            "Loading a Skull Kid seed also sets the Anchor room to skullkid-<code> (Network menu), so everyone who "
+            "loads the same seed plays together. If Anchor is on, it reconnects to that room."));
 
 #ifdef MERGESHIP_HOSTED
     // MergeShip2 (BUG-0096): Termina's own settings, set from here (include/mergeship/MenuMirror.hpp). The ones both

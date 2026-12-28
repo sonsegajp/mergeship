@@ -135,6 +135,27 @@ extern GfxMasterList D_0E000000;
 void Gfx_DrawDListOpa(PlayState* play, Gfx* dList);
 void Gfx_DrawDListXlu(PlayState* play, Gfx* dList);
 
+// MergeShip2: Fast3D reads pointers in the full second word of an extended register command.
+static inline void Gfx_MergeShipReg(Gfx* cmd, u32 reg, uintptr_t value) {
+    cmd->words.w0 = (0x4Fu << 24) | (reg << 16);
+    cmd->words.w1 = value;
+}
+
+// MergeShip2: the renderer moves plant tops on every displayed frame, including their shadows.
+extern s32 gMergeShipGrassWind;
+extern const f32 gMergeShipBushSway[4];
+extern const f32 gMergeShipSproutSway[4];
+void Gfx_MergeShipDrawPlantOpa(PlayState* play, const void* model, const f32* sway);
+static inline void Gfx_MergeShipDrawPlant(Gfx** cursor, const void* model, const f32* sway) {
+    if (gMergeShipGrassWind) {
+        Gfx_MergeShipReg((*cursor)++, 10, (uintptr_t)sway);
+    }
+    gSPDisplayList((*cursor)++, (Gfx*)model);
+    if (gMergeShipGrassWind) {
+        Gfx_MergeShipReg((*cursor)++, 10, 0);
+    }
+}
+
 // #region 2S2H [Port] Logic to perform in DISPS methods for debug information and frame interpolation support
 #define OPEN_DISPS_PORT_HELPERS(gfxCtx)                            \
     void FrameInterpolation_RecordOpenChild(const void* a, int b); \

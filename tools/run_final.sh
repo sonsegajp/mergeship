@@ -33,7 +33,7 @@ fi
 rm -rf "$D"/*.bmp "$D"/*.png "$D"/trace*.log "$D"/frames.mp4* "$D"/sheets "$D"/crash.txt "$D"/mergeship-host.log
 
 mkdir -p $RUN
-for f in mergeship.exe mergeship.pdb libultraship.dll libultraship.pdb SDL2.dll soh.dll soh.pdb 2ship.dll 2ship.pdb \
+for f in mergeship.exe mergeship.pdb libultraship.dll libultraship.pdb SDL2.dll archive.dll soh.dll soh.pdb 2ship.dll 2ship.pdb \
          oot.o2r soh.o2r mergeship2.o2r mm.o2r 2ship.o2r gamecontrollerdb.txt; do
     [ -f "$STAGE/$f" ] && [ "$STAGE/$f" -nt "$RUN/$f" ] && cp -f "$STAGE/$f" $RUN/
 done
@@ -57,7 +57,7 @@ rm -rf $RUN/Save $RUN/saves $RUN/logs $RUN/mergeship-host.log
 # Mods: only what MS_MODS (a folder of .o2r files) names, so a run never picks up an earlier run's mods.
 rm -rf $RUN/mods
 if [ -n "$MS_MODS" ]; then
-    mkdir -p $RUN/mods && cp -f "$MS_MODS"/*.o2r $RUN/mods/
+    mkdir -p $RUN/mods && cp -r "$MS_MODS"/. $RUN/mods/
 fi
 cd $RUN
 # With the displays asleep, DWM paces V-Sync'd presents at ~7.6 Hz (tools/test_host.ps1); the private copy runs

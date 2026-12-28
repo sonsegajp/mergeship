@@ -432,6 +432,17 @@ static s32 MSEq_HookshotInUse(Player* player) {
 // The MM sword the B button holds (-1: none), for the sheath.
 static s32 MSEq_EquippedSword(Player* player) {
     u8 b = player->currentSwordItemId;
+    u8 onB = gSaveContext.equips.buttonItems[0];
+
+    // BUG-0186: the sword on B as it is now. currentSwordItemId is only as fresh as the last Player_SetEquipmentData,
+    // and a sword that comes onto B without one (found in a randomizer, sent by an Anchor teammate, brought back from
+    // Termina) left the old one there until the next scene: no MM sword was drawn, and for young Link with the Deku
+    // Shield Ocarina of Time's own choice is then the shield alone (B is not its Kokiri Sword), so his back was bare.
+    // While B lends itself to something else (a minigame's bow or Bombchus) the field still names the sword he wears.
+    if (MERGESHIP_ITEM_IS_MM_SWORD(onB) || ((onB >= ITEM_SWORD_KOKIRI) && (onB <= ITEM_SWORD_BGS)) ||
+        (onB == ITEM_SWORD_KNIFE) || (onB == ITEM_NONE)) {
+        b = onB;
+    }
 
     if (((b == ITEM_MM_SWORD_RAZOR) || (b == ITEM_MM_SWORD_GILDED) || (b == ITEM_MM_SWORD_KOKIRI)) &&
         MergeShip_MMEquip_IsSelected(MERGESHIP_MMEQUIP_ID(b))) {

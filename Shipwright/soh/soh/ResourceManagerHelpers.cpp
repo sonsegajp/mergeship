@@ -598,8 +598,21 @@ extern "C" int ResourceMgr_OTRSigCheck(char* imgData) {
     uintptr_t i = (uintptr_t)(imgData);
 
     // if (i == 0xD9000000 || i == 0xE7000000 || (i & 1) == 1)
+#ifdef __EMSCRIPTEN__
+    // MergeShip2 (browser): the other game's asset names (OOT_ASSET("...") / MM_ASSET("...") literals) can sit at odd
+    // addresses in WebAssembly, and an odd address was never taken as a name: gSPDisplayList then put the name itself
+    // in the display list, the renderer ran its characters as commands and the page died (Hyrule's get-item models in
+    // Termina: Nocturne of Shadow from a randomizer bush). Linear memory is readable everywhere below its size, so an
+    // odd address (an N64 segmented one too) is just looked at.
+    if ((i & 1) == 1) {
+        if ((i < 0x10000) || (i + 7 > (uintptr_t)__builtin_wasm_memory_size(0) * 65536u)) {
+            return 0;
+        }
+    }
+#else
     if ((i & 1) == 1)
         return 0;
+#endif
 
     // if ((i & 0xFF000000) != 0xAB000000 && (i & 0xFF000000) != 0xCD000000 && i != 0) {
     if (i != 0) {

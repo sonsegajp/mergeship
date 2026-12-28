@@ -321,6 +321,15 @@ void Audio_RemoveSoundBankEntry(u8 bankId, u8 entryIndex) {
     SoundBankEntry* entry = &gSoundBanks[bankId][entryIndex];
     u8 i;
 
+    // MergeShip2: an entry already back on the free list is left alone. The chooser (Audio_ChooseActiveSounds, as on
+    // the N64) can remove a one-frame sfx twice in one pass (state, then freshness), and after a removal it walks on
+    // into the free list, removing free entries too: with prev 0xFF that wrote one byte at index 255 of a 3-to-32-entry
+    // bank. Harmless where it landed on the N64 and on PC; in the browser (32-bit pointers, another memory layout) it
+    // linked a bank's list into a loop: Termina (the same code) froze in the chooser, or crashed out of bounds.
+    if ((entryIndex == 0) || (entry->state == SFX_STATE_EMPTY)) {
+        return;
+    }
+
     if (entry->sfxParams & 8) {
         Audio_ClearBGMMute(entry->channelIdx);
     }

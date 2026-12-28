@@ -450,6 +450,27 @@ static s32 EnWood02_Is3dsSprite(Gfx* dList) {
 }
 #endif
 
+// MergeShip2 (the "Grass Moves in the Wind" option; libultraship G_REGS_EX 10, SwayEx): trees and bushes stand in
+// the renderer's wind, their feet still and their crowns moving, the more the higher (the trunk bends with them).
+// {how far the top moves in the world's units, the weight a unit of the model's height gives, the height that holds
+// still}, by draw type (the models' heights measured from object_wood02's vertices).
+static const f32 sEnWood02Wind[5][4] = {
+    { 5.0f, 1.0f / 480.0f, 0.0f, 0.0f },    // the conical tree
+    { 6.0f, 1.0f / 660.0f, 0.0f, 0.0f },    // the oval tree
+    { 5.0f, 1.0f / 663.0f, -70.0f, 0.0f },  // Kakariko's tree, grown
+    { 2.6f, 1.0f / 155.0f, -102.0f, 0.0f }, // the green bush
+    { 2.2f, 1.0f / 123.0f, -62.0f, 0.0f },  // the black bush
+};
+
+static void EnWood02_Wind(Gfx** list, const f32* wind, s32 on) {
+    if (wind == NULL) {
+        return;
+    }
+    (*list)->words.w0 = (0x4Fu << 24) | (10u << 16);
+    (*list)->words.w1 = on ? (uintptr_t)wind : 0;
+    (*list)++;
+}
+
 void EnWood02_Draw(Actor* thisx, PlayState* play) {
     EnWood02* this = (EnWood02*)thisx;
     s16 type;
@@ -457,9 +478,14 @@ void EnWood02_Draw(Actor* thisx, PlayState* play) {
     u8 red;
     u8 green;
     u8 blue;
+    const f32* wind = NULL;
 
     OPEN_DISPS(gfxCtx);
     type = this->actor.params;
+    if (CVarGetInteger("gMergeShip.GrassWind", 0) && (this->drawType & 0xF) < 5 && type != WOOD_LEAF_GREEN &&
+        type != WOOD_LEAF_YELLOW) {
+        wind = sEnWood02Wind[this->drawType & 0xF];
+    }
 
     if ((type == WOOD_TREE_OVAL_GREEN_SPAWNER) || (type == WOOD_TREE_OVAL_GREEN_SPAWNED) ||
         (type == WOOD_TREE_OVAL_GREEN) || (type == WOOD_LEAF_GREEN)) {
@@ -501,14 +527,20 @@ void EnWood02_Draw(Actor* thisx, PlayState* play) {
         Matrix_Pop();
 #endif
     } else if (GameInteractor_Should(VB_TREE_SETUP_DRAW, D_80B3BF70[this->drawType & 0xF] != NULL, this)) {
+        EnWood02_Wind(&POLY_OPA_DISP, wind, true);
         Gfx_DrawDListOpa(play, D_80B3BF54[this->drawType & 0xF]);
+        EnWood02_Wind(&POLY_OPA_DISP, wind, false);
         gDPSetEnvColor(POLY_XLU_DISP++, red, green, blue, 0);
         gSPMatrix(POLY_XLU_DISP++, MATRIX_NEWMTX(gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        EnWood02_Wind(&POLY_XLU_DISP, wind, true);
         gSPDisplayList(POLY_XLU_DISP++, D_80B3BF70[this->drawType & 0xF]);
+        EnWood02_Wind(&POLY_XLU_DISP, wind, false);
     } else {
         Gfx_SetupDL_25Xlu(gfxCtx);
         gSPMatrix(POLY_XLU_DISP++, MATRIX_NEWMTX(gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        EnWood02_Wind(&POLY_XLU_DISP, wind, true);
         gSPDisplayList(POLY_XLU_DISP++, D_80B3BF54[this->drawType & 0xF]);
+        EnWood02_Wind(&POLY_XLU_DISP, wind, false);
     }
 
     CLOSE_DISPS(gfxCtx);

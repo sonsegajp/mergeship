@@ -151,6 +151,11 @@ void Play_CompressI8ToI5(void* srcI8, void* destI5, size_t size);
 void Play_DecompressI5ToI8(void* srcI5, void* destI8, size_t size);
 void Play_Update(PlayState* thisx);
 void Play_Draw(PlayState* thisx);
+// MergeShip2: native lighting and actor shadows yield to the world pass while it is drawing.
+s32 Play_MergeShipLampsOn(void);
+s32 Play_MergeShipLampIsDrawn(const LightInfo* info);
+s32 Play_MergeShipShadowsOn(void);
+s32 Play_MergeShipIsMoon(Actor* actor);
 void Play_Main(GameState* thisxx);
 bool Play_InCsMode(PlayState* thisx);
 f32 Play_GetFloorSurfaceImpl(PlayState* thisx, MtxF* mtx, CollisionPoly** poly, s32* bgId, Vec3f* pos);

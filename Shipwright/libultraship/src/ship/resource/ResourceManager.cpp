@@ -58,6 +58,11 @@ void ResourceManager::Init(const std::vector<std::string>& archivePaths,
 
     // the extra `- 1` is because we reserve an extra thread for spdlog
     size_t threadCount = std::max(1, (int32_t)(std::thread::hardware_concurrency() - reservedThreadCount - 1));
+#ifdef __EMSCRIPTEN__
+    // MergeShip2 (browser): every thread is a web worker that instantiates every loaded game module; a pool per core
+    // ran Firefox out of memory. Two loaders keep up (host/main_web.cpp sizes the worker pool for them).
+    threadCount = 2;
+#endif
     mThreadPool = std::make_shared<BS::thread_pool>(threadCount);
 
     if (!IsLoaded()) {

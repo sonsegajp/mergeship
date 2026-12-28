@@ -19,6 +19,7 @@
 #include "objects/object_link_child/object_link_child.h"
 #include "objects/gameplay_keep/gameplay_keep.h" // gKokiriSwordDL, gRazorSwordDL
 #include <libultraship/bridge/consolevariablebridge.h>
+#include <libultraship/bridge/resourcebridge.h> // ResourceGetIsCustomByName
 #include <mergeship/MaskFit.h> // MergeShip2: each MM mask on the adult's head, shared with Hyrule
 #include <stdio.h>
 #include <string.h>
@@ -448,6 +449,12 @@ s32 MergeShip_AdultLink_IsActive(Player* player) {
            (player->transformation == PLAYER_FORM_HUMAN);
 }
 
+s32 MergeShip_AdultLink_IsCustomModel(void) {
+    // A model mod of the adult replaces his own skeleton (Ocarina of Time's gLinkAdultSkel, from oot/ -- a mod's alt/
+    // file there), not Majora's Mask's human's, which is what Player_IsCustomLinkModel looked at.
+    return ResourceGetIsCustomByName(gLinkAdultSkelPath);
+}
+
 void MergeShip_AdultLink_Sync(void) {
     s32 adult;
 
@@ -784,6 +791,11 @@ static s32 MergeShip_AdultLink_BSword(void) {
     u8 bItem = BUTTON_ITEM_EQUIP(0, EQUIP_SLOT_B);
 
     if (MergeShip_OoTEquip_Enabled()) {
+        // BUG-0186: B lent to a minigame: he still wears the Ocarina of Time sword he chose (MergeShipOoTEquipDraw.c).
+        if ((bItem != ITEM_NONE) && !MergeShip_OoTEquip_IsBSwordItem(bItem) &&
+            (OOT_EQUIP.sword != MS_OOTEQ_SWORD_MM) && (OOT_EQUIP.sword != MS_OOTEQ_SWORD_GREAT_FAIRY)) {
+            bItem = MergeShip_OoTEquip_SwordItem(OOT_EQUIP.sword);
+        }
         if ((OOT_EQUIP.sword == MS_OOTEQ_SWORD_MASTER) && (bItem == ITEM_OOT_SWORD_MASTER)) {
             return MS_ADULT_SWORD_MASTER;
         }

@@ -711,16 +711,18 @@ void EnKusa_DrawBush(Actor* thisx, PlayState* play2) {
     PlayState* play = play2;
     EnKusa* this = (EnKusa*)thisx;
 
+    // MergeShip2: use the same renderer wind at both draw distances. The stump keeps its original draw.
     Ship_ExtendedCullingActorAdjustProjectedZ(&this->actor);
 
     if ((this->actor.projectedPos.z <= 1200.0f) || ((this->isInWater & 1) && (this->actor.projectedPos.z < 1300.0f))) {
 
-        if ((play->roomCtx.curRoom.type == ROOM_TYPE_NORMAL) && (this->actionFunc == EnKusa_WaitForInteract) &&
+        if (!gMergeShipGrassWind && (play->roomCtx.curRoom.type == ROOM_TYPE_NORMAL) &&
+            (this->actionFunc == EnKusa_WaitForInteract) &&
             (this->actor.projectedPos.z > -150.0f) && (this->actor.projectedPos.z < 400.0f)) {
             EnKusa_ApplySway(&D_80936AD8[this->kusaMtxIdx]);
         }
 
-        Gfx_DrawDListOpa(play, gKusaBushType1DL);
+        Gfx_MergeShipDrawPlantOpa(play, gKusaBushType1DL, gMergeShipBushSway);
 
     } else if (this->actor.projectedPos.z < 1300.0f) {
         s32 alpha;
@@ -732,7 +734,7 @@ void EnKusa_DrawBush(Actor* thisx, PlayState* play2) {
 
         MATRIX_FINALIZE_AND_LOAD(POLY_XLU_DISP++, play->state.gfxCtx);
         gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, 255, 255, 255, alpha);
-        gSPDisplayList(POLY_XLU_DISP++, gKusaBushType2DL);
+        Gfx_MergeShipDrawPlant(&POLY_XLU_DISP, gKusaBushType2DL, gMergeShipBushSway);
 
         CLOSE_DISPS(play->state.gfxCtx);
     }
@@ -746,11 +748,12 @@ void EnKusa_DrawGrass(Actor* thisx, PlayState* play) {
     if (this->isCut) {
         Gfx_DrawDListOpa(play, gKusaStumpDL);
     } else {
-        if ((play->roomCtx.curRoom.type == ROOM_TYPE_NORMAL) && (this->actionFunc == EnKusa_WaitForInteract)) {
+        if (!gMergeShipGrassWind && (play->roomCtx.curRoom.type == ROOM_TYPE_NORMAL) &&
+            (this->actionFunc == EnKusa_WaitForInteract)) {
             if ((this->actor.projectedPos.z > -150.0f) && (this->actor.projectedPos.z < 400.0f)) {
                 EnKusa_ApplySway(&D_80936AD8[this->kusaMtxIdx]);
             }
         }
-        Gfx_DrawDListOpa(play, gKusaSproutDL);
+        Gfx_MergeShipDrawPlantOpa(play, gKusaSproutDL, gMergeShipSproutSway);
     }
 }

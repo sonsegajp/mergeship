@@ -734,6 +734,12 @@ void func_80123140(PlayState* play, Player* player) {
 
 // #region 2S2H [Port] Determine if we're using a custom model for link
 uint8_t Player_IsCustomLinkModel(Player* player) {
+    // MergeShip2: the human drawn as Ocarina of Time's adult: his own skeleton is what a model mod replaces. Without
+    // this a Hyrule adult Link mod lost its waist (MM's waist override put the vanilla adult's back, gaps at the hips)
+    // and was drawn with its far LOD lists, which such mods do not have.
+    if ((player->transformation == PLAYER_FORM_HUMAN) && MergeShip_AdultLink_IsActive(player)) {
+        return MergeShip_AdultLink_IsCustomModel();
+    }
     return ((player->transformation == PLAYER_FORM_HUMAN) && ResourceGetIsCustomByName(gLinkHumanSkel)) ||
            ((player->transformation == PLAYER_FORM_DEKU) && ResourceGetIsCustomByName(gLinkDekuSkel)) ||
            ((player->transformation == PLAYER_FORM_GORON) && ResourceGetIsCustomByName(gLinkGoronSkel)) ||

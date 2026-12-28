@@ -314,6 +314,13 @@ void MergeShip_OoTEquip_OverrideLimb(PlayState* play, Player* player, s32 limbIn
     } else if (limbIndex == PLAYER_LIMB_SHEATH) {
         u8 bItem = BUTTON_ITEM_EQUIP(0, EQUIP_SLOT_B);
 
+        // BUG-0186: while a minigame lends B to its bow or bombs, Link still wears the Ocarina of Time sword he chose
+        // (MM's own scabbard was drawn instead until B came back).
+        if ((bItem != ITEM_NONE) && !MergeShip_OoTEquip_IsBSwordItem(bItem) &&
+            (OOT_EQUIP.sword != MS_OOTEQ_SWORD_MM) && (OOT_EQUIP.sword != MS_OOTEQ_SWORD_GREAT_FAIRY)) {
+            bItem = MergeShip_OoTEquip_SwordItem(OOT_EQUIP.sword);
+        }
+
         if (OOT_EQUIP.sword == MS_OOTEQ_SWORD_MASTER && (bItem == ITEM_OOT_SWORD_MASTER)) {
             // OoT sSheathWithSwordDLs / sSheathWithoutSwordDLs: the sword in its scabbard, or the empty scabbard.
             s32 sheathed = (player->sheathType == PLAYER_MODELTYPE_SHEATH_14) ||

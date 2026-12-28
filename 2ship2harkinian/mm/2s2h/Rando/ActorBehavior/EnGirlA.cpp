@@ -28,6 +28,15 @@ static const std::vector<std::string> flavorTexts = {
 
 bool CanBePurchased(RandoSaveCheck randoSaveCheck, RandoCheckId randoCheckId) {
     RandoItemId randoItemId = Rando::ConvertItem(randoSaveCheck.randoItemId, randoCheckId);
+    // MergeShip2: a slot that was bought is sold out for good (the user, 2026-12-17: progressive upgrades like
+    // strength "get refreshed and dont sell out in shops/termina shops"). Upstream only asked whether the item could
+    // still be had: a bought progressive check converts to junk, which always can, so the slot restocked as rupees or
+    // ammo; a Hyrule proxy (RI_OOT_*, "Progressive Strength (OOT)") is always obtainable here, so it restocked as its
+    // next level and could be bought again and again. Only rupees with "Purchase Infinite Rupees" stay for sale.
+    if (randoSaveCheck.obtained) {
+        return randoItemId >= RI_RUPEE_BLUE && randoItemId <= RI_RUPEE_SILVER &&
+               RANDO_SAVE_OPTIONS[RO_PURCHASE_INFINITE_RUPEES] != RO_GENERIC_OFF;
+    }
     return Rando::IsItemObtainable(randoItemId, randoCheckId) &&
            !(randoItemId >= RI_RUPEE_BLUE && randoItemId <= RI_RUPEE_SILVER &&
              RANDO_SAVE_OPTIONS[RO_PURCHASE_INFINITE_RUPEES] == RO_GENERIC_OFF && randoSaveCheck.cycleObtained);

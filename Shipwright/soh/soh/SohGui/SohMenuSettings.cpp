@@ -14,6 +14,8 @@ extern "C" {
 #include "variables.h"
 }
 
+#include <mergeship/ModFinder.hpp> // MergeShip2: Settings -> Mod Finder
+
 namespace SohGui {
 
 extern std::shared_ptr<SohMenu> mSohMenu;
@@ -549,6 +551,13 @@ void SohMenu::AddMenuSettings() {
         .WindowName("Mod Menu")
         .HideInSearch(true)
         .Options(WindowButtonOptions().Tooltip("Enables the separate Mod Menu Window."));
+
+    // MergeShip2: the Mod Finder (GameBanana's mods, installed for you: include/mergeship/ModFinder.hpp)
+    path.sidebarName = "Mod Finder";
+    AddSidebarEntry("Settings", path.sidebarName, 1);
+    AddWidget(path, "Mod Finder##MergeShipModFinder", WIDGET_CUSTOM)
+        .HideInSearch(true)
+        .CustomFunction([](WidgetInfo& info) { MergeShip::ModFinder::Draw(); });
 }
 
 } // namespace SohGui

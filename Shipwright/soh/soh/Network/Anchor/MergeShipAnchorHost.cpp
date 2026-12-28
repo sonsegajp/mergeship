@@ -60,7 +60,10 @@ MsAnchorHost sHost;
 const MsHostServices* sServices = nullptr;
 
 bool SharedConnectionOn() {
-    return CVarGetInteger(MS_CVAR_ANCHOR_SHARED_CONNECTION, 1) != 0;
+    // Always: one connection is one server and one room for both worlds (the world that connects second adopts the
+    // first one's host, port and room: MergeShipAnchor_BeforeEnable). Two connections, each from its own world's
+    // Host/Port, could end up on two servers. (MS_CVAR_ANCHOR_SHARED_CONNECTION no longer turns it off.)
+    return true;
 }
 
 bool CrossWorldItemsOn() {
@@ -160,6 +163,18 @@ static bool AdoptHostSettings(Anchor* anchor) {
         anchor->ownClientId = settings["clientId"].get<uint32_t>();
     }
     return true;
+}
+
+// BUG-0184: the player's colour as it is now, for the other world's game. The shared settings were written only when
+// Anchor was enabled (inside Discord: at the start), so a colour picked later stayed in this world.
+static void ShareOwnColor(Anchor* anchor) {
+    nlohmann::json settings;
+    if ((anchor == nullptr) || !anchor->IsHostTransport() || !sHost.Status().enabled ||
+        !sHost.GetBlobJson(MS_ANCHOR_BLOB_SETTINGS, settings) || !settings.is_object()) {
+        return;
+    }
+    settings["color"] = CVarGetColor24(CVAR_REMOTE_ANCHOR("Color.Value"), { 100, 255, 100 });
+    sHost.SetBlobJson(MS_ANCHOR_BLOB_SETTINGS, settings);
 }
 
 void MergeShipAnchor_BeforeEnable(Anchor* anchor) {
@@ -554,6 +569,7 @@ extern "C" void MergeShipAnchor_OnEngineSuspend(void) {
         return;
     }
     if (anchor->isEnabled) {
+        ShareOwnColor(anchor);
         MergeShipAnchor_LogState("suspended");
     }
 }
@@ -636,7 +652,8 @@ static void MergeShipAnchor_NotifyMMFind(const nlohmann::json& payload, s32 key)
     const char* icon = nullptr;
     if ((info->rg != RG_NONE) && (info->rg < RG_MAX)) {
         Rando::Item& rItem = Rando::StaticData::RetrieveItem(info->rg);
-        icon = rItem.HasCustomIcon() ? rItem.GetCustomIcon() : MergeShip_NotificationIcon(rItem.GetGIEntry_Copy().itemId);
+        icon = rItem.HasCustomIcon() ? MergeShip_NotificationIconPath(rItem.GetCustomIcon())
+                                     : MergeShip_NotificationIcon(rItem.GetGIEntry_Copy().itemId);
     }
     Notification::Emit({
         .itemIcon = icon,

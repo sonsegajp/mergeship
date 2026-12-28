@@ -855,6 +855,7 @@ extern "C" void MergeShipShared_Capture(MsSharedSave* shared) {
     shared->itemsModel = MS_SHARED_ITEMS_MODEL_SPLIT_ALL;
     CaptureButtons(shared); // BUG-0101
     MergeShip_TerminaEquip_CaptureBSword(shared); // BUG-0120
+    MergeShip_TerminaEquip_CaptureZTarget(shared); // BUG-0189
     shared->generation++;
     shared->lastWriter = MS_ENGINE_2SHIP;
     MergeShipHostTest_Log("SHARED capture gen=%u hp=%d/%d rupees=%d bank=%d masks=0x%X/0x%08X items=0x%08X songs=0x%08X",
@@ -1115,6 +1116,7 @@ extern "C" void MergeShipShared_Apply(const MsSharedSave* shared, int flags) {
     ApplyHyrule(shared);
     // BUG-0120: the sword Hyrule left on B, last (once Hyrule's swords are Termina's to wield).
     MergeShip_TerminaEquip_ApplyBSword(shared);
+    MergeShip_TerminaEquip_ApplyZTarget(shared); // BUG-0189
 
     MergeShipHostTest_Log("SHARED apply gen=%u from=%d hp=%d/%d rupees=%d masks=0x%X/0x%08X items=0x%08X songs=0x%08X%s",
                           shared->generation, shared->lastWriter, player.health, player.healthCapacity, player.rupees,

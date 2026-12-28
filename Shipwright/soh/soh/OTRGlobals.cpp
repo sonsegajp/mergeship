@@ -1388,13 +1388,50 @@ void OTRAudio_Thread() {
     }
 }
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+// MergeShip2 (browser, single-threaded: Discord's Activity frame has no SharedArrayBuffer): no audio thread. The
+// audio thread above never makes the game wait for it; it tops the backend's buffer up after each frame and every
+// 5 ms. Here the game frame (Graph_ProcessGfxCommands) and every interpolated frame (OTRGlobals_WebDrawInterpolated)
+// top it up the same way: the same producer, guard and pre-buffer loop.
+extern "C" void OTRAudio_WebPump() {
+    if (!audio.running) {
+        return;
+    }
+    static int32_t sample_debt_thirds = 0;
+    auto produce_next_batch = [&]() {
+        u32 num_audio_samples = sample_debt_thirds > 0 ? SAMPLES_MID : SAMPLES_LOW;
+        sample_debt_thirds += (1600 - 3 * (int32_t)num_audio_samples) * AUDIO_FRAMES_PER_UPDATE;
+        const u32 total_frames = num_audio_samples * AUDIO_FRAMES_PER_UPDATE;
+        const u32 total_samples = total_frames * NUM_AUDIO_CHANNELS;
+        static s16 audio_buffer[SAMPLES_HIGH * NUM_AUDIO_CHANNELS * 3];
+        for (int i = 0; i < AUDIO_FRAMES_PER_UPDATE; i++) {
+            AudioMgr_CreateNextAudioBuffer(audio_buffer + i * (num_audio_samples * NUM_AUDIO_CHANNELS),
+                                           num_audio_samples);
+        }
+        AudioPlayer_Play(reinterpret_cast<u8*>(audio_buffer), total_samples * sizeof(int16_t));
+    };
+    if (AudioPlayer_Buffered() + SAMPLES_MID * AUDIO_FRAMES_PER_UPDATE <= AudioPlayer_GetDesiredBuffered()) {
+        produce_next_batch();
+    }
+    while (AudioPlayer_Buffered() < AudioPlayer_GetDesiredBuffered()) {
+        if (AudioPlayer_Buffered() + SAMPLES_MID * AUDIO_FRAMES_PER_UPDATE > AudioPlayer_GetDesiredBuffered()) {
+            break;
+        }
+        produce_next_batch();
+    }
+    audio.processing = false;
+}
+#endif
+
 void OTRAudio_Init() {
     // Precache all our samples, sequences, etc...
     ResourceMgr_LoadDirectory("audio");
 
     if (!audio.running) {
         audio.running = true;
+#if !(defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
         audio.thread = std::thread(OTRAudio_Thread);
+#endif
     }
 }
 
@@ -1414,7 +1451,9 @@ extern "C" void OTRAudio_Exit() {
     audio.cv_to_thread.notify_all();
 
     // Wait until the audio thread quit
-    audio.thread.join();
+    if (audio.thread.joinable()) { // (MergeShip2: the single-threaded browser build has none)
+        audio.thread.join();
+    }
 #if 0
     for (size_t i = 0; i < sequenceMapSize; i++) {
         free(sequenceMap[i]);
@@ -2078,6 +2117,28 @@ extern "C" void Graph_StartFrame() {
 }
 
 // Interpolated frames of a tick are evenly spaced numerators time+step, time+2*step, ... over denom.
+#ifdef __EMSCRIPTEN__
+// MergeShip2 (browser): a frame on a page is shown only when the page hands control back to the browser, so the
+// interpolated frames of a game frame can't be drawn back to back (the page would show only the last). The first is
+// drawn with the game frame; the rest wait here, one per animation frame (MsEngine_DrawInterpolated, which the host,
+// host/main_web.cpp, calls between game frames at the display's rate). The game frame's display list and
+// interpolation data stay valid until the next game frame.
+static struct {
+    Gfx* commands = nullptr;
+    int time = 0, step = 0, denom = 1, left = 0;
+} sWebInterpolation;
+#endif
+
+static void DrawInterpolatedFrame(Fast::Fast3dWindow* wnd, Fast::Interpreter* intp, Gfx* Commands, int& time,
+                                  int step, int denom) {
+    time += step;
+    std::unordered_map<Mtx*, MtxF> mtx_replacements =
+        (time == denom) ? std::unordered_map<Mtx*, MtxF>() : FrameInterpolation_Interpolate((float)time / denom);
+    intp->mInterpolationT = (float)time / denom;
+    wnd->DrawAndRunGraphicsCommands(Commands, mtx_replacements);
+    intp->mInterpolationIndex++;
+}
+
 void RunCommands(Gfx* Commands, int time, int step, int denom, int count) {
     auto wnd = std::dynamic_pointer_cast<Fast::Fast3dWindow>(OTRGlobals::Instance->context->GetWindow());
 
@@ -2094,16 +2155,44 @@ void RunCommands(Gfx* Commands, int time, int step, int denom, int count) {
     UIWidgets::Colors themeColor =
         static_cast<UIWidgets::Colors>(CVarGetInteger(CVAR_SETTING("Menu.Theme"), UIWidgets::Colors::LightBlue));
     ImGui::PushStyleColor(ImGuiCol_TitleBgActive, UIWidgets::ColorValues.at(themeColor));
-    for (int i = 0; i < count; i++) {
-        time += step;
-        std::unordered_map<Mtx*, MtxF> mtx_replacements =
-            (time == denom) ? std::unordered_map<Mtx*, MtxF>() : FrameInterpolation_Interpolate((float)time / denom);
-        intp->mInterpolationT = (float)time / denom;
-        wnd->DrawAndRunGraphicsCommands(Commands, mtx_replacements);
-        intp->mInterpolationIndex++;
+#ifdef __EMSCRIPTEN__
+    if (count > 0) {
+        DrawInterpolatedFrame(wnd.get(), intp, Commands, time, step, denom);
     }
+    sWebInterpolation = { Commands, time, step, denom, count - 1 };
+#else
+    for (int i = 0; i < count; i++) {
+        DrawInterpolatedFrame(wnd.get(), intp, Commands, time, step, denom);
+    }
+#endif
     ImGui::PopStyleColor();
 }
+
+#ifdef __EMSCRIPTEN__
+// -> 1 when it drew the next interpolated frame of the last game frame, 0 when there is none left
+extern "C" int OTRGlobals_WebDrawInterpolated(void) {
+    if (sWebInterpolation.left <= 0 || sWebInterpolation.commands == nullptr) {
+        return 0;
+    }
+    auto wnd = std::dynamic_pointer_cast<Fast::Fast3dWindow>(OTRGlobals::Instance->context->GetWindow());
+    if (wnd == nullptr) {
+        return 0;
+    }
+    wnd->HandleEvents();
+    auto intp = wnd->GetInterpreterWeak().lock().get();
+    UIWidgets::Colors themeColor =
+        static_cast<UIWidgets::Colors>(CVarGetInteger(CVAR_SETTING("Menu.Theme"), UIWidgets::Colors::LightBlue));
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, UIWidgets::ColorValues.at(themeColor));
+    DrawInterpolatedFrame(wnd.get(), intp, sWebInterpolation.commands, sWebInterpolation.time, sWebInterpolation.step,
+                          sWebInterpolation.denom);
+    ImGui::PopStyleColor();
+    sWebInterpolation.left--;
+#if !defined(__EMSCRIPTEN_PTHREADS__)
+    OTRAudio_WebPump(); // (no audio thread: keep the buffer topped up between game frames too)
+#endif
+    return 1;
+}
+#endif
 
 // C->C++ Bridge
 extern "C" void Graph_ProcessGfxCommands(Gfx* commands) {
@@ -2113,6 +2202,9 @@ extern "C" void Graph_ProcessGfxCommands(Gfx* commands) {
     }
 
     audio.cv_to_thread.notify_one();
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    OTRAudio_WebPump();
+#endif
     int target_fps = OTRGlobals::Instance->GetInterpolationFPS();
     static int last_fps;
     static int last_update_rate;

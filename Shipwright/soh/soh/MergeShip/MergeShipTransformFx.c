@@ -167,12 +167,47 @@ static void MergeShip_TransformCam_End(PlayState* play) {
     }
 }
 
+s32 Camera_GetInterfaceAlpha(void); // z_camera.c
+
+// BUG-0182: the HUD stayed faded out after the Kokiri Sword's chest. What hides the HUD (a camera setting, a cutscene
+// camera, a text box, a transformation) also brings it back, unless something else is active on the one frame it does so
+// (closing a box restores it only with the main camera and no cutscene). So: hidden for a second while Link is freely
+// controlled and nothing on screen asks for it, it comes back.
+static void MergeShip_HudGuard(PlayState* play) {
+    static s16 sHiddenFrames = 0;
+    Player* player = GET_PLAYER(play);
+    s32 hidden = ((gSaveContext.hudVisibilityMode == HUD_VISIBILITY_NOTHING) ||
+                  (gSaveContext.hudVisibilityMode == HUD_VISIBILITY_NOTHING_ALT)) &&
+                 (gSaveContext.nextHudVisibilityMode == HUD_VISIBILITY_NO_CHANGE);
+
+    if (!hidden || (player == NULL) || (gSaveContext.gameMode != GAMEMODE_NORMAL) || (play->csCtx.state != CS_STATE_IDLE) ||
+        (gSaveContext.cutsceneIndex >= 0xFFF0) || (play->msgCtx.msgMode != MSGMODE_NONE) || sTransformCs.active ||
+        sTransformCs.queued || (play->activeCamera != CAM_ID_MAIN) || (Camera_GetInterfaceAlpha() != HUD_VISIBILITY_ALL) ||
+        (play->pauseCtx.state != 0) || (play->pauseCtx.debugState != 0) ||
+        (play->gameOverCtx.state != GAMEOVER_INACTIVE) || (play->transitionTrigger != TRANS_TRIGGER_OFF) ||
+        (play->transitionMode != TRANS_MODE_OFF) || (player->csAction != 0) ||
+        (player->stateFlags1 & (PLAYER_STATE1_LOADING | PLAYER_STATE1_TALKING | PLAYER_STATE1_DEAD |
+                                PLAYER_STATE1_GETTING_ITEM | PLAYER_STATE1_FIRST_PERSON | PLAYER_STATE1_IN_ITEM_CS |
+                                PLAYER_STATE1_IN_CUTSCENE))) {
+        sHiddenFrames = 0;
+        return;
+    }
+    if (++sHiddenFrames >= 20) {
+        sHiddenFrames = 0;
+        lusprintf(__FILE__, __LINE__, 2, "MergeShip: HUD left hidden (mode %d, scene %d): shown again",
+                  gSaveContext.hudVisibilityMode, play->sceneNum);
+        gSaveContext.hudVisibilityMode = HUD_VISIBILITY_NO_CHANGE;
+        Interface_ChangeHudVisibilityMode(HUD_VISIBILITY_ALL);
+    }
+}
+
 void MergeShip_TransformCam_EndOfFrame(PlayState* play) {
     s32 hadCs = 0;
 
     if (play == NULL) {
         return;
     }
+    MergeShip_HudGuard(play);
 
     // MM CutsceneManager_Update.
     if (sTransformCs.active && !sTransformCs.ending) {

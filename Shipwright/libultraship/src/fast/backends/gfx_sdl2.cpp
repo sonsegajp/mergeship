@@ -273,7 +273,22 @@ void GfxWindowBackendSDL2::SetFullscreenImpl(bool on, bool call_callback) {
     }
 }
 
+#ifdef __EMSCRIPTEN__
+// MergeShip2 (browser): the display's real refresh rate, measured by the host from requestAnimationFrame
+// (host/main_web.cpp); SDL can't know it in a browser. Match Refresh Rate and the interpolation cap use it.
+static uint32_t sWebRefreshRate = 0;
+extern "C" void LUS_WebSetRefreshRate(int hz) {
+    sWebRefreshRate = hz > 0 ? (uint32_t)hz : 0;
+}
+#endif
+
 void GfxWindowBackendSDL2::GetActiveWindowRefreshRate(uint32_t* refresh_rate) {
+#ifdef __EMSCRIPTEN__
+    if (sWebRefreshRate > 0) {
+        *refresh_rate = sWebRefreshRate;
+        return;
+    }
+#endif
     int display_in_use = SDL_GetWindowDisplayIndex(mWnd);
 
     SDL_DisplayMode mode;
@@ -344,6 +359,14 @@ void GfxWindowBackendSDL2::Init(const char* gameName, const char* gfxApiName, bo
     } else {
         SDL_SetHint(SDL_HINT_RENDER_DRIVER, "metal");
     }
+
+#ifdef __EMSCRIPTEN__
+    // MergeShip2 (browser): OpenGL ES 3.0 = WebGL 2 (the GLES shaders are "#version 300 es"); SDL's default ES 2 is
+    // WebGL 1.
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#endif
 
 #if defined(__APPLE__)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG); // Always required on Mac
@@ -695,6 +718,11 @@ static uint64_t qpc_to_100ns(uint64_t qpc) {
 }
 
 void GfxWindowBackendSDL2::SyncFramerateWithTime() const {
+#ifdef __EMSCRIPTEN__
+    // MergeShip2 (browser): the page's requestAnimationFrame paces frames (host/main_web.cpp); a wait here would
+    // freeze the page's only thread.
+    return;
+#endif
     uint64_t t = qpc_to_100ns(SDL_GetPerformanceCounter());
 
     const int64_t next = previous_time + 10 * FRAME_INTERVAL_US_NUMERATOR / FRAME_INTERVAL_US_DENOMINATOR;
@@ -761,8 +789,21 @@ int GfxWindowBackendSDL2::GetTargetFps() {
     return mTargetFps;
 }
 
+#ifdef __EMSCRIPTEN__
+// MergeShip2 (browser): the rate the game wants frames at (its update rate, or the interpolated rate: SoH sets it
+// each game frame), for the host's requestAnimationFrame loop, which draws a frame only when one is due
+// (host/main_web.cpp).
+static int sWebTargetFps = 20;
+extern "C" int LUS_WebTargetFps(void) {
+    return sWebTargetFps;
+}
+#endif
+
 void GfxWindowBackendSDL2::SetTargetFps(int fps) {
     mTargetFps = fps;
+#ifdef __EMSCRIPTEN__
+    sWebTargetFps = fps;
+#endif
 }
 
 void GfxWindowBackendSDL2::SetMaxFrameLatency(int latency) {

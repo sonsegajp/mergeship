@@ -68,6 +68,8 @@ s32 MergeShip_AdultLink_TablesAdult(void);
 s32 MergeShip_AdultLink_UseTables(s32 adult);
 // `player` is the human, built as Ocarina of Time's adult.
 s32 MergeShip_AdultLink_IsActive(struct Player* player);
+// The adult's skeleton is a model mod's (Player_IsCustomLinkModel for the adult).
+s32 MergeShip_AdultLink_IsCustomModel(void);
 // Player_Init: swaps the human's rows to what MergeShip_AdultLink_WantsAdult says, before the skeleton is chosen.
 void MergeShip_AdultLink_Sync(void);
 // Rebuilds the player (MM's own re-init after a transformation, func_8012301C) when the wanted age differs from the

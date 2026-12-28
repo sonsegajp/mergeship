@@ -1364,6 +1364,7 @@ void func_80A5E6F0(Actor* thisx, PlayState* play) {
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
+// MergeShip2: the rooted, moving and fading Keaton bushes share the ordinary bush's wind.
 void func_80A5E80C(PlayState* play, s32 arg1) {
     OPEN_DISPS(play->state.gfxCtx);
 
@@ -1371,7 +1372,7 @@ void func_80A5E80C(PlayState* play, s32 arg1) {
 
     MATRIX_FINALIZE_AND_LOAD(POLY_XLU_DISP++, play->state.gfxCtx);
     gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, 255, 255, 255, arg1);
-    gSPDisplayList(POLY_XLU_DISP++, gKusaBushType2DL);
+    Gfx_MergeShipDrawPlant(&POLY_XLU_DISP, gKusaBushType2DL, gMergeShipBushSway);
 
     CLOSE_DISPS(play->state.gfxCtx);
 }
@@ -1382,12 +1383,12 @@ void EnKusa2_Draw(Actor* thisx, PlayState* play) {
     Ship_ExtendedCullingActorAdjustProjectedZ(&this->actor);
 
     if (this->actor.projectedPos.z <= 1200.0f) {
-        if ((play->roomCtx.curRoom.type == ROOM_TYPE_NORMAL) && (this->actor.projectedPos.z > -150.0f) &&
-            (this->actor.projectedPos.z < 400.0f)) {
+        if (!gMergeShipGrassWind && (play->roomCtx.curRoom.type == ROOM_TYPE_NORMAL) &&
+            (this->actor.projectedPos.z > -150.0f) && (this->actor.projectedPos.z < 400.0f)) {
             func_80A5B954(&D_80A60908[this->unk_1CE], 0.0015f);
         }
         if (GameInteractor_Should(VB_KEATON_GRASS_DRAW, true, this)) {
-            Gfx_DrawDListOpa(play, gKusaBushType1DL);
+            Gfx_MergeShipDrawPlantOpa(play, gKusaBushType1DL, gMergeShipBushSway);
         }
     } else if (this->actor.projectedPos.z < 1300.0f) {
         func_80A5E80C(play, (1300.0f - this->actor.projectedPos.z) * 2.55f);
@@ -1405,7 +1406,7 @@ void func_80A5E9B4(Actor* thisx, PlayState* play) {
     Matrix_SetTranslateRotateYXZ(thisx->world.pos.x, thisx->world.pos.y, thisx->world.pos.z, &sp18);
     Matrix_Scale(thisx->scale.x, thisx->scale.y, thisx->scale.z, MTXMODE_APPLY);
     if (GameInteractor_Should(VB_KEATON_GRASS_DRAW, true, thisx)) {
-        Gfx_DrawDListOpa(play, gKusaBushType1DL);
+        Gfx_MergeShipDrawPlantOpa(play, gKusaBushType1DL, gMergeShipBushSway);
     }
 }
 
@@ -1414,7 +1415,7 @@ void func_80A5EA48(Actor* thisx, PlayState* play) {
 
     if (this->unk_1CF == 0xFF) {
         if (GameInteractor_Should(VB_KEATON_GRASS_DRAW, true, this)) {
-            Gfx_DrawDListOpa(play, gKusaBushType1DL);
+            Gfx_MergeShipDrawPlantOpa(play, gKusaBushType1DL, gMergeShipBushSway);
         }
     } else {
         func_80A5E80C(play, this->unk_1CF);

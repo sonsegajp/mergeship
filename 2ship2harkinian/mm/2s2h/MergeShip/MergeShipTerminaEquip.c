@@ -457,6 +457,29 @@ void MergeShip_TerminaEquip_CaptureBSword(MsSharedSave* shared) {
     shared->bWriter = MS_ENGINE_2SHIP;
 }
 
+// BUG-0189: "Z Targeting: Switch / Hold" goes with the player (2 Ship keeps it as gSettings.ZTargetSetting).
+void MergeShip_TerminaEquip_CaptureZTarget(MsSharedSave* shared) {
+    if (shared != NULL) {
+        shared->zTarget = MS_ZTARGET_OF(MS_ENGINE_2SHIP, gSaveContext.options.zTargetSetting);
+    }
+}
+
+void MergeShip_TerminaEquip_ApplyZTarget(const MsSharedSave* shared) {
+    u8 value;
+
+    if ((shared == NULL) || !MS_ZTARGET_FROM(shared->zTarget, MS_ENGINE_SOH)) {
+        return;
+    }
+    value = MS_ZTARGET_HOLD(shared->zTarget);
+    ((MsSharedSave*)shared)->zTarget = 0; // once
+    if (gSaveContext.options.zTargetSetting != value) {
+        gSaveContext.options.zTargetSetting = value;
+        CVarSetInteger("gSettings.ZTargetSetting", value);
+        CVarSave();
+    }
+    MergeShipHostTest_Log("ZTARGET from Hyrule: %s", value ? "hold" : "switch");
+}
+
 void MergeShip_TerminaEquip_ApplyBSword(const MsSharedSave* shared) {
     s32 value = EQUIP_VALUE_SWORD_NONE;
 

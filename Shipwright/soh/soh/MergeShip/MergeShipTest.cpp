@@ -44,6 +44,8 @@
 //   gear                            log the ocarina / bow / hookshot slots, swords and shields, MM equipment, magic
 //   shared                          capture into the file's shared save (as the door does) and log it
 //   randogen <seed>                 generate a randomizer seed from the rando CVars (set them with cvar) and log
+//   randoschema <path>              write the randomizer menu's settings as JSON (tabs, sections, each setting's CVar,
+//                                   name, description, choices, default): Skull Kid's options Activity is built from it
 //   randoterm                       after randogen: the unified randomizer's summary of that seed (MergeShipTerminaRando)
 //                                   where the transformation masks and their paired items were placed
 //   randogoal                       after randogen: the unified goal of that seed (MergeShipGoal.h): settings, where the
@@ -151,6 +153,7 @@
 #endif
 
 #include <spdlog/spdlog.h>
+#include <nlohmann/json.hpp>
 
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -418,6 +421,83 @@ Actor* SpawnRandoItem00(const GetItemEntry& entry, f32 x, f32 y, f32 z, Randomiz
 }
 
 // randogen: where the transformation masks, and the items whose weight each takes, were placed.
+// randoschema: the Randomizer menu's settings, as its sidebar shows them (Rando::Settings' menu groups), for Skull
+// Kid's options page (C:\Users\hyper\SkullKid\activity\options.html). Every setting stores its choice's index in
+// its CVar, as the menu does.
+static void CollectRandoSections(const Rando::OptionGroup& group, const std::string& parentName,
+                                 nlohmann::json& sections) {
+    const std::string name = group.GetName().empty() ? parentName : group.GetName();
+    if (group.GetContainsType() == Rando::OptionGroupType::SUBGROUP) {
+        for (const Rando::OptionGroup* sub : group.GetSubGroups()) {
+            if (sub != nullptr) {
+                CollectRandoSections(*sub, name, sections);
+            }
+        }
+        return;
+    }
+    nlohmann::json options = nlohmann::json::array();
+    for (Rando::Option* option : group.GetOptions()) {
+        if (option == nullptr || option->GetCVarName().empty() || option->GetOptionCount() == 0) {
+            continue;
+        }
+        nlohmann::json choices = nlohmann::json::array();
+        const size_t defaultIndex = option->GetMenuOptionDefault();
+        if (defaultIndex >= option->GetOptionCount()) {
+            // A count whose range another setting sets at run time (the Triforce piece counts follow the hunt's
+            // total, NumOpts(0, total): one choice while the hunt is off): its full range, 0-100.
+            for (size_t i = 0; i <= std::max<size_t>(100, defaultIndex); i++) {
+                choices.push_back(std::to_string(i));
+            }
+        } else {
+            for (size_t i = 0; i < option->GetOptionCount(); i++) {
+                choices.push_back(option->GetOptionText(i));
+            }
+        }
+        // "value": the player's own setting (their shipofharkinian.json): the options page starts from it
+        int32_t value = CVarGetInteger(option->GetCVarName().c_str(), (int32_t)defaultIndex);
+        if (value < 0 || value >= (int32_t)choices.size()) {
+            value = (int32_t)defaultIndex;
+        }
+        options.push_back({ { "cvar", option->GetCVarName() },
+                            { "name", option->GetName() },
+                            { "desc", option->GetDescription() },
+                            { "choices", choices },
+                            { "default", defaultIndex },
+                            { "value", value },
+                            { "hiddenByDefault", option->IsHidden() } });
+    }
+    if (!options.empty()) {
+        sections.push_back({ { "name", name }, { "options", options } });
+    }
+}
+
+static bool WriteRandoSchema(const std::string& path) {
+    auto settings = Rando::Settings::GetInstance();
+    const RandomizerSettingGroupKey tabs[] = { RSG_MENU_SIDEBAR_LOGIC_ACCESS, RSG_MENU_SIDEBAR_DUNGEONS,
+                                               RSG_MENU_SIDEBAR_SHUFFLES,     RSG_MENU_SIDEBAR_HINTS_TRAPS,
+                                               RSG_MENU_SIDEBAR_MERGESHIP,    RSG_STARTING_INVENTORY };
+    nlohmann::json out;
+    out["version"] = 1;
+    out["tabs"] = nlohmann::json::array();
+    size_t count = 0;
+    for (RandomizerSettingGroupKey key : tabs) {
+        const Rando::OptionGroup& tab = settings->GetOptionGroup(key);
+        nlohmann::json sections = nlohmann::json::array();
+        CollectRandoSections(tab, tab.GetName(), sections);
+        for (const auto& section : sections) {
+            count += section["options"].size();
+        }
+        out["tabs"].push_back({ { "name", tab.GetName() }, { "sections", sections } });
+    }
+    std::ofstream file(path, std::ios::binary);
+    if (!file) {
+        return false;
+    }
+    file << out.dump(1);
+    Log("RANDOSCHEMA %s: %zu tabs, %zu settings", path.c_str(), out["tabs"].size(), count);
+    return true;
+}
+
 void LogRandoPlacements() {
     auto ctx = Rando::Context::GetInstance();
     Log("RANDOGEN settings shuffleTransformationMasks=%d transformationMasksInLogic=%d itemPool=%d shuffleMMMasks=%d",
@@ -2603,6 +2683,10 @@ void Step() {
             Log("RANDOGEN seed=%s ok=%d spoiler=%s", arg(0).c_str(), (int)ok,
                 CVarGetString(CVAR_GENERAL("SpoilerLog"), ""));
             LogRandoPlacements();
+        } else if (c.op == "randoschema") {
+            if (!WriteRandoSchema(arg(0).empty() ? std::string("rando_schema.json") : arg(0))) {
+                Log("RANDOSCHEMA failed: cannot write %s", arg(0).c_str());
+            }
         } else if (c.op == "exclparse") {
             // GitHub issue #1: the Check Locations page's reader of the excluded locations (it threw on names), then
             // what each entry of the setting parses to
@@ -2860,6 +2944,20 @@ void Step() {
             const s32 ok = MergeShip_Own_DebugSet(item, (s32)ParseInt(arg(1)), (s32)ParseInt(arg(2)));
             Log("OWNBIT item=0x%02X ok=%d ootOwns=%d mmOwns=%d", item, ok, MergeShip_Own_OoTOwns(item),
                 MergeShip_Own_MMOwns(item));
+        } else if (c.op == "ztarget") {
+            // ztarget [0|1]: Z targeting Switch (0) / Hold (1), as the file select's Options set it; logs it (BUG-0189)
+            if (!arg(0).empty()) {
+                gSaveContext.zTargetSetting = (u8)(ParseInt(arg(0)) & 1);
+            }
+            Log("ZTARGET %s", gSaveContext.zTargetSetting ? "hold" : "switch");
+        } else if (c.op == "hudmode") {
+            // hudmode [n]: set the HUD visibility mode (1: nothing) as a cutscene does; logs it either way (BUG-0182)
+            if (!arg(0).empty()) {
+                Interface_ChangeHudVisibilityMode((u16)ParseInt(arg(0)));
+            }
+            Log("HUDMODE mode=%d next=%d aAlpha=%d bAlpha=%d health=%d", gSaveContext.hudVisibilityMode,
+                gSaveContext.nextHudVisibilityMode, gPlayState->interfaceCtx.aAlpha, gPlayState->interfaceCtx.bAlpha,
+                gPlayState->interfaceCtx.healthAlpha);
         } else if (c.op == "beans") {
             // beans [0|1]: the bean slot's Magic Beans (0) / Deku Beans (1), as the pause page switches it; logs whether
             // the slot meets this age's rule (z_kaleido_scope.h CHECK_AGE_REQ_SLOT) and the C buttons (BUG-0009).

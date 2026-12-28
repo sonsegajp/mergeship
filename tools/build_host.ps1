@@ -74,10 +74,16 @@ if (-not (Test-Path (Join-Path $vcpkgRoot 'vcpkg.exe'))) {
 }
 $packages = @('zlib', 'bzip2', 'libzip', 'libpng', 'sdl2', 'sdl2-net', 'glew', 'glfw3', 'nlohmann-json',
               'tinyxml2', 'spdlog', 'libogg', 'libvorbis', 'opus', 'opusfile')
+# archive.dll: libarchive for the PC Mod Finder (include\mergeship\ModFinderPc.hpp loads it when first needed), its own
+# triplet so the games' packages are untouched.
+$archiveTriplet = 'x64-windows-archive'
 if ($Fast) { $NoConfigure = $true }
 if (-not $StageOnly -and -not $Fast) {
     Invoke-Checked 'vcpkg install' {
         & (Join-Path $vcpkgRoot 'vcpkg.exe') install --triplet $triplet "--overlay-triplets=$triplets" @packages
+    }
+    Invoke-Checked 'vcpkg install libarchive' {
+        & (Join-Path $vcpkgRoot 'vcpkg.exe') install "libarchive[core,bzip2,lzma,zstd]:$archiveTriplet" "--overlay-triplets=$triplets"
     }
 }
 
@@ -126,6 +132,23 @@ function Find-NewerThan([string[]]$folders, [datetime]$time, [string]$exclude = 
     return $null
 }
 
+# The host refuses a game whose libultraship id differs from its own DLL's. Shipwright's checkout (the DLL's source)
+# carries MergeShip's renderer work uncommitted, so its id ends in "+dirty"; 2Ship's checkout of the same commit is clean
+# and gets the id without it. That work only appends members (interpreter.h, "MergeShip2 additions"), so the same commit
+# and the same options are the same interface: a game tree that differs from the host in "+dirty" alone takes its id.
+function Set-HostAbiId([string]$bin) {
+    $read = { param($dir) (Select-String -LiteralPath (Join-Path $dir 'CMakeCache.txt') -Pattern '^LUS_ABI_ID:INTERNAL=(.+)$').Matches[0].Groups[1].Value }
+    $want = & $read (Join-Path $build 'host-lus')
+    $have = & $read $bin
+    if ($have -eq $want) { return }
+    if ($have.Replace('+dirty', '') -ne $want.Replace('+dirty', '')) { throw "libultraship ABI differs: $bin has $have, the host $want" }
+    foreach ($file in @(Get-ChildItem -LiteralPath $bin -Filter '*.vcxproj' -Recurse -File) + @(Get-Item -LiteralPath (Join-Path $bin 'CMakeCache.txt'))) {
+        $text = [System.IO.File]::ReadAllText($file.FullName)
+        if ($text.Contains($have)) { [System.IO.File]::WriteAllText($file.FullName, $text.Replace($have, $want)) }
+    }
+    Write-Output "$bin takes the host's libultraship id $want"
+}
+
 if (-not $StageOnly) {
     foreach ($tree in $trees) {
         if ($Only -ne 'all' -and $Only -ne $tree.Name) { continue }
@@ -163,6 +186,7 @@ if (-not $StageOnly) {
         }
         if (-not $NoConfigure) {
             Invoke-Checked "configure $($tree.Name)" { & $cmake -S $src -B $bin @common @($tree.Extra) }
+            if ($tree.Name -ne 'lus') { Set-HostAbiId $bin }
         }
         Invoke-Checked "build $($tree.Name)" {
             & $cmake --build $bin --config $Configuration --target @($targets) --parallel -- /m /nologo /v:minimal
@@ -179,6 +203,7 @@ $shipOut = Join-Path $build "host-2ship\$Configuration"
 $required = @(
     (Join-Path $lusOut 'mergeship.exe'), (Join-Path $lusOut 'libultraship.dll'),
     (Join-Path $vcpkgRoot "installed\$triplet\bin\SDL2.dll"),
+    (Join-Path $vcpkgRoot "installed\$archiveTriplet\bin\archive.dll"),
     (Join-Path $sohOut 'soh.dll'), (Join-Path $shipOut '2ship.dll'),
     # The ports' own archives (fonts, shaders, custom textures; mergeship2.o2r: soh_fd's extra sounds, icons, meshes).
     (Join-Path $build 'host-soh\soh\soh.o2r'),          # GenerateSohOtr

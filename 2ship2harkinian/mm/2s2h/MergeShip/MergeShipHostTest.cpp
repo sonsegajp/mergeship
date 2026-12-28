@@ -20,6 +20,8 @@
 //   cvar <name> <int>               set an integer CVar (and re-run the features that depend on it)
 //   cvarlog <name...>               log CVars as the game reads them (integer and float)
 //   settings                        log every setting shared with SoH: SoH's value and 2Ship's (SettingsMap.def)
+//   fanfare <seqId>                 play a fanfare as an item get does (0x22 item, 0x39 small item): music muted under it
+//   getitem [collectible]           drop a Piece of Heart (or EnItem00 params) at Link's feet: a whole item get
 //   give <item>                     Item_Give (Majora's Mask item id)
 //   inventory                       log what the shared save carries: masks, items, life, rupees, and Termina's
 //                                   Hyrule views (Items (Hyrule), Hyrule's quest status, Equipment)
@@ -83,6 +85,8 @@ std::string MergeShipCine_Hud(bool off);
 #ifdef _WIN32 // MergeShip2 Android: Windows only
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#define MERGESHIP_MODFINDER_PC_IMPL // the PC Mod Finder's downloads and unpacking (Settings -> Mod Finder)
+#include <mergeship/ModFinderPc.hpp>
 #else
 #include <strings.h>
 #define _stricmp strcasecmp
@@ -649,6 +653,25 @@ void Step() {
             }
         } else if (c.op == "settings") {
             MergeShipSettings_LogAll(); // every shared setting: SoH's value and 2Ship's
+        } else if (c.op == "bgm") {
+            // bgm <seqId>: play a sequence on the main BGM player (audio tests need real music playing)
+            AudioSeq_QueueSeqCmd((SEQCMD_OP_PLAY_SEQUENCE << 28) | (SEQ_PLAYER_BGM_MAIN << 24) | (u32)ParseInt(arg(0)));
+            Log("BGM 0x%X", (unsigned)ParseInt(arg(0)));
+        } else if (c.op == "fanfare") {
+            // fanfare <seqId>: what an item get plays (0x22 item, 0x39 small item): the fanfare player starts and
+            // the music players under it are muted, as Player does when Link holds up an item
+            Audio_PlayFanfare((u16)ParseInt(arg(0)));
+            Log("FANFARE 0x%X", (unsigned)ParseInt(arg(0)));
+        } else if (c.op == "getitem") {
+            // getitem [collectible]: a Piece of Heart (or the given EnItem00 params) dropped at Link's feet: he picks
+            // it up through the whole item get (held up, item model, text box, fanfare), as when the player finds one
+            Actor* dropped = nullptr;
+            const u32 params = arg(0).empty() ? (u32)ITEM00_HEART_PIECE : (u32)ParseInt(arg(0));
+            if (play) {
+                Vec3f pos = GET_PLAYER(gPlayState)->actor.world.pos;
+                dropped = Item_DropCollectible(gPlayState, &pos, params);
+            }
+            Log("GETITEM 0x%X -> %s", (unsigned)params, dropped != nullptr ? "dropped at Link's feet" : "nothing dropped");
         } else if (c.op == "give") {
             u8 result = 0;
             if (play) {

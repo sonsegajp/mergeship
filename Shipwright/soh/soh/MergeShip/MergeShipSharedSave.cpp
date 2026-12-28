@@ -25,6 +25,7 @@ extern "C" {
 #include "soh/MergeShip/MergeShipChateau.h"   // Chateau Romani's endless magic (BUG-0153)
 void MergeShipTest_Log(const char* fmt, ...);
 extern u8 gEquipAgeReqs[][4]; // z_kaleido_scope_PAL.c (BUG-0120)
+void Save_SaveGlobal(void);    // SaveManager.cpp (BUG-0189)
 }
 
 namespace {
@@ -475,6 +476,25 @@ void CaptureBSword(MsSharedSave* shared) {
     shared->bWriter = MS_ENGINE_SOH;
 }
 
+// BUG-0189: "Z Targeting: Switch / Hold" goes with the player (Ocarina of Time keeps it in global.sav).
+void CaptureZTarget(MsSharedSave* shared) {
+    shared->zTarget = MS_ZTARGET_OF(MS_ENGINE_SOH, gSaveContext.zTargetSetting);
+}
+
+void ApplyZTarget(const MsSharedSave* shared) {
+    const u8 value = shared->zTarget;
+
+    if (!MS_ZTARGET_FROM(value, MS_ENGINE_2SHIP)) {
+        return;
+    }
+    const_cast<MsSharedSave*>(shared)->zTarget = 0; // once
+    if (gSaveContext.zTargetSetting != MS_ZTARGET_HOLD(value)) {
+        gSaveContext.zTargetSetting = MS_ZTARGET_HOLD(value);
+        Save_SaveGlobal();
+    }
+    MergeShipTest_Log("ZTARGET from Termina: %s", gSaveContext.zTargetSetting ? "hold" : "switch");
+}
+
 // Termina's sword on B, if Hyrule holds it and Link can wield it at his age: as the Equipment page's A equips it (its
 // Termina view for MM's swords).
 void ApplyBSword(const MsSharedSave* shared) {
@@ -746,6 +766,7 @@ extern "C" void MergeShipShared_Capture(MsSharedSave* shared) {
     shared->itemsModel = MS_SHARED_ITEMS_MODEL_SPLIT_ALL;
     CaptureButtons(shared); // BUG-0101
     CaptureBSword(shared);  // BUG-0120
+    CaptureZTarget(shared); // BUG-0189
     shared->generation++;
     shared->lastWriter = MS_ENGINE_SOH;
     MergeShipTest_Log("SHARED capture gen=%u hp=%d/%d rupees=%d masks=0x%X/0x%08X items=0x%08X songs=0x%08X",
@@ -1094,6 +1115,7 @@ extern "C" void MergeShipShared_Apply(const MsSharedSave* shared) {
     MergeShip_Own_Unbind();
     ApplyButtons(shared); // BUG-0101: last, once the items are given
     ApplyBSword(shared);  // BUG-0120
+    ApplyZTarget(shared); // BUG-0189
     // BUG-0129: the beans Termina planted of Hyrule's are gone from Hyrule's count, once
     if (shared->hyruleBeansWriter == MS_ENGINE_2SHIP) {
         if (Has(ITEM_BEAN)) {

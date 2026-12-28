@@ -157,6 +157,15 @@ static constexpr uint32_t kExNoOutline = 0x10; // extra geometry mode bit (the p
 // The toon styles on a surface with painted light, as the shaders are told (a style number of its own, after the
 // ones in RenderStyle: "o_style == 14" in the shader templates).
 static constexpr uint32_t kStyleToonPainted = 14;
+#ifdef ENABLE_DX11
+// MergeShip2 surface relief. Style 13 is the Game Boy palette. Only Hyrule sends the light for style 15.
+static constexpr uint32_t kStyleRelief = 15;
+static bool sReliefActive = false;
+static uint32_t sReliefWidth, sReliefHeight;
+static bool ReliefHasSkinPalette();
+bool MergeShipSetReliefLight(GfxRenderingAPI* rapi, const float camera[4][4], float aspect, const float* light);
+void MergeShipSetReliefTile(uint32_t width, uint32_t height);
+#endif
 static float sOutlineNormal[MAX_VERTICES + 4][2];
 static bool sOutlineHasNormal[MAX_VERTICES + 4];
 static std::vector<float> sOutlineVbo; // x y z w r g b for each corner
@@ -451,6 +460,26 @@ static float sSwayTime = 0.0f; // seconds
 static bool sShadowNoCast = false;
 // (the weights of the vertices being loaded, where their array has a table; set around GfxSpVertex)
 static const uint8_t* sSwayTable = nullptr;
+// MergeShip2 swaying grass: what pushes the plants aside (G_REGS_EX 17, w1: the game's numbers, read as each vertex
+// is placed; 0: nothing). [0] how many pushers follow (at most 8), [1] to [3] unused, then five a pusher from [4]:
+// its place (x, y, z), how far it reaches and how hard it pushes (in the wind's measure: 1 bends a plant as far as a
+// full gust). A plant gives way outward from it, the more the closer it stands, while the pusher is about its height
+// (Link wading through grass parts it; a sword swung through it flattens it; a tree's crown overhead is left be).
+// Cleared every frame (SpReset).
+static const float* sSwayPush = nullptr;
+// MergeShip2 water: while the water pass draws this frame (G_REGS_EX 15), the game's own see-through water surface
+// lying on one of its water surfaces is left out, so the water drawn there is the pass's (reflections, the bed seen
+// through, ripples) and not covered by the game's flat texture. Only what lies level on a surface, inside its
+// rectangle, drawn see-through (no depth written), with the eye above it; anything else -- a sloping river, a
+// surface seen from below -- is drawn as before. The vertices' places in the world are kept as they are loaded.
+struct WaterSkip {
+    int count = 0;           // surfaces this frame (0: nothing is changed)
+    float eyeY = 0.0f;       // the eye's height
+    uint8_t keep = 90;       // how much of the game's surface is laid over the pass's water (of 255)
+    float boxes[16][5] = {}; // x from, z from, x to, z to, height
+};
+static WaterSkip sWaterSkip;
+static float sWaterVtx[MAX_VERTICES + 4][4]; // x, y, z; 1 where drawn as the room is (no model matrix of its own)
 
 static const uint8_t* ExResource(uint64_t hash, size_t* size);
 
@@ -2254,6 +2283,25 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
         if (v == nullptr) {
             return;
         }
+        if (sWaterSkip.count > 0 && !mShadowPass && dest_index < MAX_VERTICES + 4) {
+            // (MergeShip2 water: the vertex's place in the world, for WaterSkip)
+            const float(*m)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
+            for (int k = 0; k < 3; k++) {
+                sWaterVtx[dest_index][k] = v->ob[0] * m[0][k] + v->ob[1] * m[1][k] + v->ob[2] * m[2][k] + m[3][k];
+            }
+            // (a room's own surface is drawn with no matrix of its own; ripples, splashes and other effects on the
+            // water have theirs, and are not the water)
+            bool plain = true;
+            for (int r = 0; r < 4 && plain; r++) {
+                for (int c = 0; c < 4; c++) {
+                    if (fabsf(m[r][c] - (r == c ? 1.0f : 0.0f)) > 0.001f) {
+                        plain = false;
+                        break;
+                    }
+                }
+            }
+            sWaterVtx[dest_index][3] = plain ? 1.0f : 0.0f;
+        }
 
         float x = v->ob[0] * mRsp->MP_matrix[0][0] + v->ob[1] * mRsp->MP_matrix[1][0] +
                   v->ob[2] * mRsp->MP_matrix[2][0] + mRsp->MP_matrix[3][0];
@@ -2290,6 +2338,25 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
                 const float wz = v->ob[0] * m[0][2] + v->ob[1] * m[1][2] + v->ob[2] * m[2][2] + m[3][2];
                 float sx, sz;
                 SwayAt(wx, wz, &sx, &sz);
+                if (sSwayPush != nullptr) {
+                    // (pushed aside by what stands among the plants: G_REGS_EX 17)
+                    const float wy = v->ob[0] * m[0][1] + v->ob[1] * m[1][1] + v->ob[2] * m[2][1] + m[3][1];
+                    const int pushers = sSwayPush[0] < 8.0f ? (int)sSwayPush[0] : 8;
+                    for (int k = 0; k < pushers; k++) {
+                        const float* p = &sSwayPush[4 + k * 5];
+                        const float dx = wx - p[0];
+                        const float dz = wz - p[2];
+                        const float d2 = dx * dx + dz * dz;
+                        if (d2 >= p[3] * p[3] || wy < p[1] - 60.0f || wy > p[1] + p[3] * 2.0f) {
+                            continue;
+                        }
+                        const float d = sqrtf(d2) + 0.001f;
+                        const float closeness = 1.0f - d / p[3];
+                        const float push = p[4] * closeness * closeness / d;
+                        sx += dx * push;
+                        sz += dz * push;
+                    }
+                }
                 const float reach = sSway->amp * weight * weight;
                 const float(*c)[4] = mShadowPass ? mShadowLight : mRsp->P_matrix;
                 sx *= reach;
@@ -2504,6 +2571,46 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         return;
     }
 
+    // (MergeShip2 water: the game's see-through surface lying on one of its water surfaces is laid over the pass's
+    // water faintly, by a constant share instead of its own alpha: its pattern stays, the water under it shows.
+    // The blend is the explicit one, G_SETBLENDMODE_EX, for this triangle alone.)
+    struct WaterBlend {
+        RDP* rdp;
+        uint32_t mode;
+        RGBA color;
+        bool on;
+        ~WaterBlend() {
+            if (on) {
+                rdp->blend_ex_mode = mode;
+                rdp->blend_ex_color = color;
+            }
+        }
+    } waterBlend{ mRdp, mRdp->blend_ex_mode, mRdp->blend_ex_color, false };
+    if (sWaterSkip.count > 0 && !mShadowPass && !is_rect && (mRdp->other_mode_l & Z_UPD) == 0 &&
+        vtx1_idx < MAX_VERTICES + 4 && vtx2_idx < MAX_VERTICES + 4 && vtx3_idx < MAX_VERTICES + 4) {
+        const float* a = sWaterVtx[vtx1_idx];
+        const float* b = sWaterVtx[vtx2_idx];
+        const float* c = sWaterVtx[vtx3_idx];
+        for (int k = 0; k < sWaterSkip.count && a[3] > 0.5f && b[3] > 0.5f && c[3] > 0.5f; k++) {
+            const float* box = sWaterSkip.boxes[k];
+            if (sWaterSkip.eyeY <= box[4] + 0.5f || fabsf(a[1] - box[4]) > 3.0f || fabsf(b[1] - box[4]) > 3.0f ||
+                fabsf(c[1] - box[4]) > 3.0f) {
+                continue;
+            }
+            const auto inside = [box](const float* p) {
+                return p[0] >= box[0] - 8.0f && p[0] <= box[2] + 8.0f && p[2] >= box[1] - 8.0f &&
+                       p[2] <= box[3] + 8.0f;
+            };
+            if (inside(a) && inside(b) && inside(c)) {
+                waterBlend.on = true;
+                mRdp->blend_ex_mode =
+                    (G_BLENDEX_CONSTANT_ALPHA << 8) | (G_BLENDEX_ONE_MINUS_CONSTANT_ALPHA << 4) | G_BLENDEX_EQ_ADD;
+                mRdp->blend_ex_color = { 255, 255, 255, sWaterSkip.keep };
+                break;
+            }
+        }
+    }
+
     const uint32_t cull_both = get_attr(CULL_BOTH);
     const uint32_t cull_front = get_attr(CULL_FRONT);
     const uint32_t cull_back = get_attr(CULL_BACK);
@@ -2681,6 +2788,21 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             blend_ex_mode != 0 ? (src == G_BLENDEX_ONE && dst == G_BLENDEX_ZERO) : (!use_alpha || texture_edge);
         render_style = opaque ? kStyleToonPainted : (uint32_t)RENDER_STYLE_NONE;
     }
+#ifdef ENABLE_DX11
+    // MergeShip2 surface relief uses the painted colours of opaque scenery. Check the loaded normals too:
+    // a material can turn lighting off after loading the vertices of a face.
+    if (sReliefActive && mRenderStyle == RENDER_STYLE_NONE && !is_rect && !mFbActive && !mShadowPass &&
+        depth_test && depth_mask && !zmode_decal && !use_prim_depth && !invisible &&
+        !(mRsp->geometry_mode & G_LIGHTING) && !sOutlineHasNormal[vtx1_idx] && !sOutlineHasNormal[vtx2_idx] &&
+        !sOutlineHasNormal[vtx3_idx] && !ReliefHasSkinPalette() && mShaderStack.empty() &&
+        (mRsp->P_matrix[0][3] || mRsp->P_matrix[1][3] || mRsp->P_matrix[2][3])) {
+        const bool covers = blend_ex_mode ? blend_ex_mode == ((G_BLENDEX_ONE << 8) | (G_BLENDEX_ZERO << 4) |
+                                                              G_BLENDEX_EQ_ADD) : !use_alpha || texture_edge;
+        if (covers) {
+            render_style = kStyleRelief;
+        }
+    }
+#endif
     if (flat_textures != mFlattenUpload) {
         mFlattenUpload = flat_textures;
         mRdp->textures_changed[0] = true;
@@ -2900,6 +3022,18 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         }
     }
 
+#ifdef ENABLE_DX11
+    // MergeShip2: take a step of the source tile even when an HD replacement has many more texels.
+    if (render_style == kStyleRelief && (comb->usedTextures[0] || comb->usedTextures[1])) {
+        const int tile = comb->usedTextures[0] ? 0 : 1;
+        if (sReliefWidth != tex_width[tile] || sReliefHeight != tex_height[tile]) {
+            Flush();
+            sReliefWidth = tex_width[tile];
+            sReliefHeight = tex_height[tile];
+            MergeShipSetReliefTile(sReliefWidth, sReliefHeight);
+        }
+    }
+#endif
     struct ShaderProgram* prg = comb->prg[tm];
     if (prg == NULL) {
         comb->prg[tm] = prg =
@@ -4106,6 +4240,17 @@ void Interpreter::Gfxs2dexRecyCopy(F3DuObjSprite* spr) {
 void* Interpreter::SegAddr(uintptr_t w1) {
     // Segmented?
     if (w1 & 1) {
+#ifdef __EMSCRIPTEN__
+        // MergeShip2 (browser): a segmented address is (segment << 24) | offset | 1, so an odd *pointer* reads as one.
+        // Asset names ("__OTR__...") are plain strings and can sit at odd addresses (MergeShip's OOT_ASSET("...")
+        // literals). On PC a pointer's top byte is far past the 16 segments and it passed through; in WebAssembly
+        // pointers are small, its top byte is a real segment (the pause menu's 0x08-0x0D), and the texture was read
+        // from inside that segment: Termina's Hyrule pause pages drew stripes for their titles, Hyrule's A-button label
+        // came out garbled. Linear memory is readable everywhere below its size, so the name is checked first.
+        if (w1 + 7 <= (uintptr_t)__builtin_wasm_memory_size(0) * 65536u && memcmp((const void*)w1, "__OTR__", 7) == 0) {
+            return (void*)w1;
+        }
+#endif
         uint32_t segNum = (uint32_t)(w1 >> 24);
 
         uint32_t offset = w1 & 0x00FFFFFE;
@@ -4922,7 +5067,11 @@ bool gfx_set_timg_handler_rdp(F3DGfx** cmd0) {
     rawTexMetdata.h_byte_scale = 1;
     rawTexMetdata.v_pixel_scale = 1;
 
+#ifdef __EMSCRIPTEN__
+    if (true) { // (browser: odd addresses can be asset names too, gfx_check_image_signature)
+#else
     if ((i & 1) != 1) {
+#endif
         if (gfx_check_image_signature(imgData) == 1) {
             std::shared_ptr<Fast::Texture> tex;
             if (gfx->mRsp->extra_geometry_mode & kExTextureRedirect) {
@@ -6005,6 +6154,16 @@ uint8_t sKeptNumLights = 0;
 bool sLightsKept = false;
 } // namespace
 
+static void MergeShipWaterCommand(Interpreter* gfx, const float* game);     // (G_REGS_EX 15, below)
+static void MergeShipParticlesCommand(Interpreter* gfx, const float* game); // (G_REGS_EX 18, below)
+
+#ifdef ENABLE_DX11
+// MergeShip2: skinned models can have unlit materials of their own.
+static bool ReliefHasSkinPalette() {
+    return sSkinPaletteCount != 0;
+}
+#endif
+
 bool gfx_regs_ex_handler_custom(F3DGfx** cmd0) {
     Interpreter* gfx = mInstance.lock().get();
     F3DGfx* cmd = *(cmd0);
@@ -6014,6 +6173,28 @@ bool gfx_regs_ex_handler_custom(F3DGfx** cmd0) {
         if (!gfx->mShadowPass) {
             gfx->ApplyShadows();
         }
+    } else if (what == 15) {
+        // (MergeShip2 water: w1 the game's numbers, MergeShipWaterCommand below; 0: none)
+        if (!gfx->mShadowPass && cmd->words.w1 != 0) {
+            MergeShipWaterCommand(gfx, (const float*)cmd->words.w1);
+        }
+    } else if (what == 18) {
+        // (MergeShip2 weather and particles: w1 the game's numbers, MergeShipParticlesCommand below; 0: none)
+        if (!gfx->mShadowPass && cmd->words.w1 != 0) {
+            MergeShipParticlesCommand(gfx, (const float*)cmd->words.w1);
+        }
+    } else if (what == 17) {
+        sSwayPush = (const float*)cmd->words.w1; // (MergeShip2 swaying grass: what pushes it aside; 0: nothing)
+    } else if (what == 16) {
+#ifdef ENABLE_DX11
+        // MergeShip2: this is the world camera for this interpolated draw. A null light ends the opaque list.
+        if (!gfx->mShadowPass) {
+            sReliefActive = !gfx->mFbActive && gfx->mRenderStyle == RENDER_STYLE_NONE && cmd->words.w1 &&
+                MergeShipSetReliefLight(gfx->mRapi, gfx->mRsp->P_matrix, gfx->AdjXForAspectRatio(1.0f),
+                                        (const float*)cmd->words.w1);
+            sReliefWidth = sReliefHeight = 0;
+        }
+#endif
     } else if (what == 10) {
         sSway = (const SwayEx*)cmd->words.w1; // (swaying grass; 0: none)
     } else if (what == 11) {
@@ -6710,9 +6891,121 @@ void Interpreter::ApplyPost(const float* params) {
     mRenderingState.scissor = {};
 }
 
+// MergeShip2 water. G_REGS_EX 15: the game's water is drawn over what has been drawn so far (the game puts the
+// command where the world's opaque surfaces are drawn and nothing else yet, behind the view's matrices, as it does
+// G_REGS_EX 8). w1 points at the game's numbers, read when the command runs: [0] how many water surfaces follow (at
+// most 16), [1] unused (the clock is this side's: real seconds, smooth at any frame rate), [2] how much of the water
+// is laid over (0 to 1), [3] how strong the ripples are (1: as made), [4] to [6] the way to the sun or the moon and
+// [7] how bright its glint is (0: none), [8] to [10] the sky's colour at the horizon (0 to 1) and [11] how much the
+// water reflects (0 to 1), [12] to [14] the sky's colour overhead and [15] how much foam along the shores, [16] to
+// [18] the colour of deep water and [19] how quickly it gets deep (per unit looked through), [20] to [22] what the
+// bed keeps of its colour under a little water and [23] how strongly ripples bend it, [24] how much the floors
+// reflect where there is no water (0: not at all; marble, ice) and [25] how rough they are, [26] to [31] unused;
+// then eight a surface from [32]: the rectangle (x from, z from, x to, z to), its height and three unused. The
+// Direct3D 11 backend draws it (gfx_direct3d11.cpp, ApplyWater); another draws nothing.
+#ifdef ENABLE_DX11
+bool MergeShipApplyWater(GfxRenderingAPI* rapi, const float camera[4][4], const float cameraInverse[4][4],
+                         const float* params, const int viewport[4]); // (gfx_direct3d11.cpp; false: not drawn)
+#endif
+
+static void MergeShipWaterCommand(Interpreter* gfx, const float* game) {
+#ifdef ENABLE_DX11
+    if (gfx->mFbActive || (game[0] < 1.0f && game[24] <= 0.0f)) {
+        return;
+    }
+    // the camera as the vertices went through it (as ApplyShadows takes it)
+    float camera[4][4];
+    memcpy(camera, gfx->mRsp->P_matrix, sizeof(camera));
+    const float adjust = gfx->AdjXForAspectRatio(1.0f);
+    for (int i = 0; i < 4; i++) {
+        camera[i][0] *= adjust;
+    }
+    float inverse[4][4];
+    if (fabsf(camera[0][3]) + fabsf(camera[1][3]) + fabsf(camera[2][3]) <= 1e-6f || !Invert4(camera, inverse)) {
+        return; // (not a view of the world)
+    }
+    gfx->Flush();
+    const int viewport[4] = { (int)gfx->mRdp->viewport.x, (int)gfx->mRdp->viewport.y,
+                              (int)gfx->mRdp->viewport.width, (int)gfx->mRdp->viewport.height };
+    float params[32 + 16 * 8] = {};
+    const int count = game[0] < 1.0f ? 0 : (game[0] < 16.0f ? (int)game[0] : 16);
+    memcpy(params, game, sizeof(float) * (32 + 8 * (size_t)count));
+    params[0] = (float)count;
+    params[1] = sSwayTime;
+    const bool drawn = MergeShipApplyWater(gfx->mRapi, camera, inverse, params, viewport);
+    // the game's own surface on these is the pass's now (WaterSkip), where the water is mostly the pass's
+    sWaterSkip.count = 0;
+    if (drawn && count > 0 && params[2] > 0.0f) {
+        // (all of the pass's water: a little over a third of the game's surface left; less of it, more)
+        const float keep = 1.0f - 0.65f * (params[2] > 1.0f ? 1.0f : params[2]);
+        sWaterSkip.keep = (uint8_t)(keep * 255.0f);
+        const float eye[4] = { 0.0f, 0.0f, -1.0f, 1.0f };
+        float at[4] = {};
+        for (int j = 0; j < 4; j++) {
+            for (int k = 0; k < 4; k++) {
+                at[j] += eye[k] * inverse[k][j];
+            }
+        }
+        sWaterSkip.eyeY = at[3] != 0.0f ? at[1] / at[3] : 0.0f;
+        for (int k = 0; k < count; k++) {
+            const float* box = &params[32 + k * 8];
+            sWaterSkip.boxes[k][0] = box[0];
+            sWaterSkip.boxes[k][1] = box[1];
+            sWaterSkip.boxes[k][2] = box[2];
+            sWaterSkip.boxes[k][3] = box[3];
+            sWaterSkip.boxes[k][4] = box[4];
+        }
+        sWaterSkip.count = count;
+    }
+    // (the backend's viewport is the whole framebuffer now: the game's is set again with the next triangle)
+    gfx->mRdp->viewport_or_scissor_changed = true;
+    gfx->mRenderingState.viewport = {};
+    gfx->mRenderingState.scissor = {};
+#endif
+}
+
+// MergeShip2 weather and particles. G_REGS_EX 18: the air's particles are drawn about the eye, through the world's
+// camera (kept by G_REGS_EX 13 at the head of the world: the game puts this command where the world is finished,
+// before the picture's look). w1 points at the game's numbers: [0] how many kinds follow (at most 4), [1] unused (the
+// clock is this side's), [2] and [3] the wind along x and z (units a second), [4] how lit the world is (0 night to 1
+// day), [5] to [7] unused; then twelve a kind from [8]: the kind (1 rain, 2 leaves, 3 motes in the light, 4
+// fireflies, 5 embers, 6 snow), how many, how far about the eye the field reaches (half its width), half its height,
+// its middle's height, the colour (red, green, blue, 0 to 1), how opaque, a particle's size (half its width; a
+// raindrop's half length), how fast the kind falls or rises, one unused. The Direct3D 11 backend draws them
+// (gfx_direct3d11.cpp, ApplyParticles); another draws nothing.
+#ifdef ENABLE_DX11
+void MergeShipApplyParticles(GfxRenderingAPI* rapi, const float camera[4][4], const float cameraInverse[4][4],
+                             const float* params, const int viewport[4]); // (gfx_direct3d11.cpp)
+#endif
+
+static void MergeShipParticlesCommand(Interpreter* gfx, const float* game) {
+#ifdef ENABLE_DX11
+    if (!gfx->mWorldKept || gfx->mFbActive || game[0] < 1.0f) {
+        return;
+    }
+    float camera[4][4];
+    if (!Invert4(gfx->mWorldInverse, camera)) {
+        return;
+    }
+    gfx->Flush();
+    float params[8 + 4 * 12] = {};
+    const int kinds = game[0] < 4.0f ? (int)game[0] : 4;
+    memcpy(params, game, sizeof(float) * (8 + 12 * (size_t)kinds));
+    params[0] = (float)kinds;
+    params[1] = sSwayTime;
+    MergeShipApplyParticles(gfx->mRapi, camera, gfx->mWorldInverse, params, gfx->mWorldViewport);
+    // (the backend's viewport is its own now: the game's is set again with the next triangle)
+    gfx->mRdp->viewport_or_scissor_changed = true;
+    gfx->mRenderingState.viewport = {};
+    gfx->mRenderingState.scissor = {};
+#endif
+}
+
 void Interpreter::SpReset() {
     mWorldKept = false; // (MergeShip2 the picture's look: this frame's camera is not kept yet)
     sSway = nullptr; // (MergeShip2 swaying grass: none until a list asks)
+    sSwayPush = nullptr;
+    sWaterSkip.count = 0; // (MergeShip2 water: nothing left out until the water pass runs)
     sShadowNoCast = false;
     while (!mShaderStack.empty()) {
         mShaderStack.pop();
@@ -6928,6 +7221,9 @@ void Interpreter::RunGuiOnly() {
 
 void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_replacements) {
     SpReset();
+#ifdef ENABLE_DX11
+    sReliefActive = false; // MergeShip2: pause screens and Termina have no Hyrule light command.
+#endif
 
     // MergeShip2: this frame's render style (RenderStyle in interpreter.h). A game whose own settings do not have the
     // variable (Termina inside the MergeShip host: the option is in Hyrule's menu) is drawn in the style last read.
@@ -7227,9 +7523,22 @@ void gfx_push_current_dir(char* path) {
 int32_t gfx_check_image_signature(const char* imgData) {
     uintptr_t i = (uintptr_t)(imgData);
 
+#ifdef __EMSCRIPTEN__
+    // MergeShip2 (browser): an asset name can sit at an odd address (MergeShip's OOT_ASSET("...") literals; see
+    // SegAddr), and odd addresses were never names here, so the name's characters were read as a texture: Termina's
+    // Hyrule pause pages drew dark blocks or stripes where their titles go. Linear memory is readable everywhere below
+    // its size, so an odd address is looked at too.
+    if ((i & 1) == 1) {
+        if (i < 0x10000 || i + 7 > (uintptr_t)__builtin_wasm_memory_size(0) * 65536u) {
+            return 0;
+        }
+        return Ship::Context::GetRawInstance()->GetResourceManager()->OtrSignatureCheck(imgData);
+    }
+#else
     if ((i & 1) == 1) {
         return 0;
     }
+#endif
 
     // Filter addresses that are obviously not valid string pointers before
     // attempting to dereference for the "__OTR__" check.

@@ -240,6 +240,39 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     int mSceneCopyIdle = 0; // frames since it was last asked for
     bool mSceneCopyFailed = false;
 
+    // MergeShip2 water (appended; not a GfxRenderingAPI function: interpreter.cpp reaches it through
+    // MergeShipApplyWater in gfx_direct3d11.cpp). One pass over the framebuffer where the world's opaque surfaces are
+    // drawn and nothing else yet: where a view ray meets one of the game's water surfaces before what is drawn
+    // there, the water is drawn -- the bed seen through it, bent by ripples and deepening in colour, the world and
+    // the sky reflected in it, foam along its shores and the sun's glint.
+  public:
+    bool ApplyWater(const float camera[4][4], const float cameraInverse[4][4], const float* params,
+                    const int viewport[4]); // false: nothing was drawn
+
+  private:
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> mWaterVs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mWaterPs[2]; // the framebuffer's depth plain, and multisampled
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mWaterCb;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> mWaterSampler;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> mWaterBlend; // the colour as given, the framebuffer's alpha left
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> mWaterDepthOff;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> mWaterRaster;
+    bool mWaterFailed = false;
+
+    // MergeShip2 weather and particles (appended; reached as the water is, through MergeShipApplyParticles): rain,
+    // falling leaves, motes in the light, fireflies, embers, snow, drawn about the eye where the world is finished
+    // and before the picture's look.
+  public:
+    void ApplyParticles(const float camera[4][4], const float cameraInverse[4][4], const float* params,
+                        const int viewport[4]);
+
+  private:
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> mParticleVs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mParticlePs[2]; // the framebuffer's depth plain, and multisampled
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mParticleCb;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> mParticleBlend[2]; // laid over by alpha; added (what glows)
+    bool mParticleFailed = false;
+
     // MergeShip2, the finished picture's glow and look (appended): gfx_rendering_api.h, ApplyPost.
   public:
     void ApplyPost(const float cameraInverse[4][4], const float params[48], const int viewport[4]) override;

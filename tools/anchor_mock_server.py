@@ -124,6 +124,8 @@ class Server:
 
         if kind == "UPDATE_CLIENT_STATE":
             client.state = packet.get("state", client.state)
+            state = client.state if isinstance(client.state, dict) else {}
+            self.log(f"    colour {packet.get('color', state.get('color'))}")
         elif kind == "UPDATE_ROOM_STATE":
             room["state"] = packet.get("state", room["state"])
             for member in self.room_members(client.room):

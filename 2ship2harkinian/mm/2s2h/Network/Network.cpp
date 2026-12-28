@@ -41,6 +41,13 @@ void Network::Enable(const char* host, uint16_t port) {
 
     isEnabled = true;
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // MergeShip2 (browser, single-threaded): an own connection needs a receive thread; Anchor uses the host's.
+    isEnabled = false;
+    SPDLOG_WARN("[Network] {}:{}: not available in the browser", host, port);
+    return;
+#endif
+
     // First check if there is a thread running, if so, join it
     if (receiveThread.joinable()) {
         receiveThread.join();
@@ -123,56 +130,68 @@ void Network::UseHostTransport(const MsHostNet* net, void* host, int32_t engineI
     hostContext = host;
     hostEngineId = engineId;
     hostLinkRunning = true;
+#if !(defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
     hostLinkThread = std::thread(&Network::HostLink, this);
+#endif
+    // (MergeShip2, browser single-threaded: no link thread; the engine's frame calls HostLinkStep)
+}
+
+// One pass of the link: the host connection's state, every packet waiting for this engine, outgoing packets.
+// -> true when packets came in. (MergeShip2: the browser's single-threaded build calls it once per frame.)
+bool Network::HostLinkStep() {
+    if (hostNet == nullptr) {
+        return false;
+    }
+    static thread_local std::vector<char> buffer(64 * 1024);
+    MsNetStatus status = {};
+    status.size = sizeof(status);
+    hostNet->GetStatus(hostContext, &status);
+
+    isEnabled = status.enabled != 0;
+    const bool up = status.enabled != 0 && status.connected != 0;
+    if (up && (!isConnected || status.connectionId != hostConnectionId)) {
+        if (isConnected) {
+            // The host reconnected underneath us (the server or the network dropped it).
+            isConnected = false;
+            OnDisconnected();
+        }
+        hostConnectionId = status.connectionId;
+        isConnected = true;
+        SPDLOG_INFO("[Network] Host connection {} is up", hostConnectionId);
+        OnConnected();
+    } else if (!up && isConnected) {
+        isConnected = false;
+        SPDLOG_INFO("[Network] Host connection {} is down", hostConnectionId);
+        OnDisconnected();
+    }
+
+    bool received = false;
+    for (int i = 0; i < 512; i++) {
+        uint64_t seq = 0;
+        uint32_t connection = 0;
+        const int32_t length = hostNet->Receive(hostContext, hostEngineId, buffer.data(),
+                                                static_cast<uint32_t>(buffer.size()), &seq, &connection);
+        if (length == 0) {
+            break;
+        }
+        if (length < 0) {
+            buffer.resize(static_cast<size_t>(-length));
+            continue;
+        }
+        received = true;
+        HandleRemoteJson(std::string(buffer.data(), static_cast<size_t>(length)), seq);
+    }
+
+    if (isConnected) {
+        ProcessOutgoingPackets();
+    }
+    return received;
 }
 
 // Runs for the rest of the process, suspended engine or not: this engine's view of the host connection.
 void Network::HostLink() {
-    std::vector<char> buffer(64 * 1024);
-
     while (hostLinkRunning) {
-        MsNetStatus status = {};
-        status.size = sizeof(status);
-        hostNet->GetStatus(hostContext, &status);
-
-        isEnabled = status.enabled != 0;
-        const bool up = status.enabled != 0 && status.connected != 0;
-        if (up && (!isConnected || status.connectionId != hostConnectionId)) {
-            if (isConnected) {
-                // The host reconnected underneath us (the server or the network dropped it).
-                isConnected = false;
-                OnDisconnected();
-            }
-            hostConnectionId = status.connectionId;
-            isConnected = true;
-            SPDLOG_INFO("[Network] Host connection {} is up", hostConnectionId);
-            OnConnected();
-        } else if (!up && isConnected) {
-            isConnected = false;
-            SPDLOG_INFO("[Network] Host connection {} is down", hostConnectionId);
-            OnDisconnected();
-        }
-
-        bool received = false;
-        for (int i = 0; i < 512; i++) {
-            uint64_t seq = 0;
-            uint32_t connection = 0;
-            const int32_t length = hostNet->Receive(hostContext, hostEngineId, buffer.data(),
-                                                    static_cast<uint32_t>(buffer.size()), &seq, &connection);
-            if (length == 0) {
-                break;
-            }
-            if (length < 0) {
-                buffer.resize(static_cast<size_t>(-length));
-                continue;
-            }
-            received = true;
-            HandleRemoteJson(std::string(buffer.data(), static_cast<size_t>(length)), seq);
-        }
-
-        if (isConnected) {
-            ProcessOutgoingPackets();
-        }
+        const bool received = HostLinkStep();
         if (!received) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }

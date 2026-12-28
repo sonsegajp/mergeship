@@ -1,4 +1,5 @@
 #include "global.h"
+#include <stdio.h> // (MergeShip2: AudioSfx_IsValidBank and AudioSfx_CheckBanks log)
 #include "2s2h/Enhancements/Audio/AudioEditor.h"
 
 typedef struct {
@@ -123,11 +124,32 @@ void AudioSfx_RestoreBgmVolume(u8 channelIndex) {
 /**
  * The main function to request a sfx. All sfx requests begin here.
  */
+// MergeShip2: a sound id whose bank (its top bits) isn't one of the 7 indexed past gSfxBanks[] (and gSfxBankMuted[],
+// gSfxParams[]) and wrote sound list links into whatever memory followed: Termina's lists looped (the browser froze in
+// AudioSfx_ChooseActiveSfx) or the game read out of bounds. Such an id is dropped where it comes in; the first few are
+// logged with their caller's id.
+static s32 AudioSfx_IsValidBank(u32 sfxId, const char* where) {
+    static s32 sLogged = 0;
+
+    if (SFX_BANK(sfxId) < ARRAY_COUNT(gSfxBanks)) {
+        return true;
+    }
+    if (sLogged < 16) {
+        sLogged++;
+        printf("MergeShip2: sound id 0x%04X dropped in %s: bank %u is not one of Majora's Mask's 7\n", (unsigned)sfxId,
+               where, (unsigned)SFX_BANK(sfxId));
+    }
+    return false;
+}
+
 void AudioSfx_PlaySfx(u16 sfxId, Vec3f* pos, u8 token, f32* freqScale, f32* volume, s8* reverbAdd) {
     u8 i;
     SfxRequest* reqWrite;
     SfxRequest* reqRead;
 
+    if (!AudioSfx_IsValidBank(sfxId, "AudioSfx_PlaySfx")) {
+        return;
+    }
     if (!gSfxBankMuted[SFX_BANK_SHIFT(sfxId)]) {
         reqWrite = &sSfxRequests[sSfxRequestWriteIndex];
 
@@ -232,6 +254,9 @@ void AudioSfx_ProcessRequest(void) {
     // }
     // #end region
     bankId = SFX_BANK(req->sfxId);
+    if (!AudioSfx_IsValidBank(req->sfxId, "AudioSfx_ProcessRequest")) {
+        return; // (MergeShip2)
+    }
     channelCount = 0;
     index = gSfxBanks[bankId][0].next;
 
@@ -361,6 +386,15 @@ void AudioSfx_ProcessRequest(void) {
 void AudioSfx_RemoveBankEntry(u8 bankId, u8 entryIndex) {
     SfxBankEntry* entry = &gSfxBanks[bankId][entryIndex];
     u8 i;
+
+    // MergeShip2: an entry already back on the free list is left alone. The chooser (AudioSfx_ChooseActiveSfx, as on
+    // the N64) can remove a one-frame sfx twice in one pass (state, then freshness), and after a removal it walks on
+    // into the free list, removing free entries too: with prev 0xFF that wrote one byte at index 255 of a 3-to-32-entry
+    // bank. Harmless where it landed on the N64 and on PC; in the browser (32-bit pointers, another memory layout) it
+    // linked a bank's list into a loop: Termina froze in the chooser, or crashed out of bounds.
+    if ((entryIndex == 0) || (entry->state == SFX_STATE_EMPTY)) {
+        return;
+    }
 
     if (entry->sfxParams & SFX_FLAG_LOWER_VOLUME_BGM) {
         AudioSfx_RestoreBgmVolume(entry->channelIndex);
@@ -767,7 +801,11 @@ void AudioSfx_StopByPos(Vec3f* pos) {
 
 void AudioSfx_StopByPosAndId(Vec3f* pos, u16 sfxId) {
     SfxBankEntry* entry;
-    u8 entryIndex = gSfxBanks[SFX_BANK(sfxId)][0].next;
+    u8 entryIndex;
+    if (!AudioSfx_IsValidBank(sfxId, "AudioSfx_StopByPosAndId")) {
+        return; // (MergeShip2)
+    }
+    entryIndex = gSfxBanks[SFX_BANK(sfxId)][0].next;
     u8 prevEntryIndex = 0;
     SfxBankEntry entryToRemove;
 
@@ -798,7 +836,11 @@ void AudioSfx_StopByPosAndId(Vec3f* pos, u16 sfxId) {
 
 void AudioSfx_StopByTokenAndId(u8 token, u16 sfxId) {
     SfxBankEntry* entry;
-    u8 entryIndex = gSfxBanks[SFX_BANK(sfxId)][0].next;
+    u8 entryIndex;
+    if (!AudioSfx_IsValidBank(sfxId, "AudioSfx_StopByTokenAndId")) {
+        return; // (MergeShip2)
+    }
+    entryIndex = gSfxBanks[SFX_BANK(sfxId)][0].next;
     u8 prevEntryIndex = 0;
     SfxBankEntry entryToRemove;
 
@@ -828,7 +870,11 @@ void AudioSfx_StopByTokenAndId(u8 token, u16 sfxId) {
 
 void AudioSfx_StopById(u32 sfxId) {
     SfxBankEntry* entry;
-    u8 entryIndex = gSfxBanks[SFX_BANK(sfxId)][0].next;
+    u8 entryIndex;
+    if (!AudioSfx_IsValidBank(sfxId, "AudioSfx_StopById")) {
+        return; // (MergeShip2)
+    }
+    entryIndex = gSfxBanks[SFX_BANK(sfxId)][0].next;
     u8 prevEntryIndex = 0;
     SfxBankEntry entryToRemove;
 
@@ -852,7 +898,80 @@ void AudioSfx_StopById(u32 sfxId) {
     AudioSfx_RemoveMatchingRequests(SFX_RM_REQ_BY_ID, &entryToRemove);
 }
 
+// MergeShip2: a bank's lists, checked every frame before anything walks them (see AudioSfx_IsValidBank). A damaged
+// bank (a loop, an index past its size, a broken back link, an entry on neither list) is rebuilt empty, as
+// AudioSfx_Reset builds it, its playing sounds stopped, and logged, instead of freezing the game in a list walk.
+static s32 AudioSfx_BankIsSound(u8 bankId) {
+    u8 size = sSfxBankSizes[bankId];
+    u8 seen[256] = { 0 };
+    u8 count = 0;
+    u8 index = 0;
+    u8 prev = 0xFF;
+
+    // in use: 0 (the head) -> ... -> the list's end
+    while (index != 0xFF) {
+        if ((index >= size) || seen[index] || ((index != 0) && (gSfxBanks[bankId][index].prev != prev))) {
+            return false;
+        }
+        seen[index] = 1;
+        count++;
+        prev = index;
+        index = gSfxBanks[bankId][index].next;
+    }
+    if (prev != sSfxBankListEnd[bankId]) {
+        return false;
+    }
+    // free: the free start -> ... (its first entry's back link isn't kept: AudioSfx_Reset leaves 0 there)
+    index = sSfxBankFreeListStart[bankId];
+    prev = 0xFF;
+    while (index != 0xFF) {
+        if ((index >= size) || seen[index] || ((prev != 0xFF) && (gSfxBanks[bankId][index].prev != prev))) {
+            return false;
+        }
+        seen[index] = 1;
+        count++;
+        prev = index;
+        index = gSfxBanks[bankId][index].next;
+    }
+    return count == size;
+}
+
+static void AudioSfx_CheckBanks(void) {
+    static s32 sRepairs = 0;
+    u8 bankId;
+    u8 i;
+
+    for (bankId = 0; bankId < ARRAY_COUNT(gSfxBanks); bankId++) {
+        if (AudioSfx_BankIsSound(bankId)) {
+            continue;
+        }
+        if (sRepairs < 16) {
+            sRepairs++;
+            printf("MergeShip2: sound bank %u's lists were damaged (end %u, free start %u): rebuilt\n",
+                   (unsigned)bankId, (unsigned)sSfxBankListEnd[bankId], (unsigned)sSfxBankFreeListStart[bankId]);
+        }
+        for (i = 0; i < MAX_CHANNELS_PER_BANK; i++) {
+            u8 entryIndex = gActiveSfx[bankId][i].entryIndex;
+            if (entryIndex < sSfxBankSizes[bankId]) {
+                // ioPort 0, force stop sfx in seq 0
+                AUDIOCMD_CHANNEL_SET_IO(SEQ_PLAYER_SFX, gSfxBanks[bankId][entryIndex].channelIndex, 0, 0);
+            }
+            gActiveSfx[bankId][i].entryIndex = 0xFF;
+        }
+        sSfxBankListEnd[bankId] = 0;
+        sSfxBankFreeListStart[bankId] = 1;
+        gSfxBanks[bankId][0].prev = 0xFF;
+        gSfxBanks[bankId][0].next = 0xFF;
+        for (i = 1; i < sSfxBankSizes[bankId]; i++) {
+            gSfxBanks[bankId][i].prev = (i == 1) ? 0xFF : (i - 1);
+            gSfxBanks[bankId][i].next = (i + 1 < sSfxBankSizes[bankId]) ? (i + 1) : 0xFF;
+            gSfxBanks[bankId][i].state = SFX_STATE_EMPTY;
+        }
+    }
+}
+
 void AudioSfx_ProcessRequests(void) {
+    AudioSfx_CheckBanks(); // (MergeShip2)
     if (gAudioCtx.seqPlayers[SEQ_PLAYER_SFX].enabled) {
         while (sSfxRequestWriteIndex != sSfxRequestReadIndex) {
             AudioSfx_ProcessRequest();
@@ -891,6 +1010,7 @@ void AudioSfx_ProcessActiveSfx(void) {
 
     if (gAudioCtx.seqPlayers[SEQ_PLAYER_SFX].enabled) {
         sCurSfxPlayerChannelIndex = 0;
+        AudioSfx_CheckBanks(); // (MergeShip2)
 
         for (bankId = 0; bankId < ARRAY_COUNT(gSfxBanks); bankId++) {
             AudioSfx_ChooseActiveSfx(bankId);

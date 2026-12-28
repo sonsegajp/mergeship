@@ -1343,6 +1343,450 @@ skip:
                        play->state.gfxCtx);
 }
 
+// MergeShip2 surface relief. Keep the light with this display list so its interpolated draws all use the same sky.
+static void Play_MergeShipRelief(PlayState* play) {
+    GraphicsContext* gfxCtx = play->state.gfxCtx;
+    Vec3f dir;
+    f32 strength;
+    f32* light;
+    Gfx* gfx;
+    s32 indoors;
+
+    if (!CVarGetInteger("gMergeShip.Relief", 0) || CVarGetInteger("gMergeShip.RenderStyle", 0) != 0 ||
+        !MergeShipPort3ds_ShadowsSupported()) {
+        return;
+    }
+    strength = CVarGetInteger("gMergeShip.ReliefStrength", 60) / 100.0f;
+    strength = CLAMP(strength, 0.0f, 1.0f);
+    indoors = play->envCtx.indoors || play->envCtx.sunMoonDisabled;
+    if (indoors) {
+        dir.x = 0.40f;
+        dir.y = 0.87f;
+        dir.z = 0.28f;
+    } else {
+        f32 length;
+        dir = play->envCtx.sunPos;
+        length = sqrtf(SQ(dir.x) + SQ(dir.y) + SQ(dir.z));
+        if (length < 1.0f) {
+            return;
+        }
+        // The moon is opposite the sun. Fade their relief at the horizon where the light changes sides.
+        if (dir.y < 0.0f) {
+            length = -length;
+            strength *= 0.55f;
+        }
+        dir.x /= length;
+        dir.y /= length;
+        dir.z /= length;
+        strength *= CLAMP((dir.y - 0.04f) / 0.18f, 0.0f, 1.0f);
+    }
+    if (strength <= 0.0f) {
+        return;
+    }
+    light = Graph_Alloc(gfxCtx, 5 * sizeof(f32));
+    light[0] = dir.x;
+    light[1] = dir.y;
+    light[2] = dir.z;
+    light[3] = strength;
+    light[4] = indoors;
+    OPEN_DISPS(gfxCtx);
+    gfx = POLY_OPA_DISP++;
+    gfx->words.w0 = (0x4Fu << 24) | (16u << 16);
+    gfx->words.w1 = (uintptr_t)light;
+    gfx = POLY_XLU_DISP++;
+    gfx->words.w0 = (0x4Fu << 24) | (16u << 16);
+    gfx->words.w1 = 0; // Only the opaque world uses the light.
+    CLOSE_DISPS(gfxCtx);
+}
+
+// MergeShip2 water (the "Water" option; libultraship interpreter.cpp G_REGS_EX 15, gfx_direct3d11.cpp ApplyWater).
+// The game's water boxes say where its water lies: level surfaces over rectangles of the world. The renderer draws
+// the water over what lies under them -- the bed seen through it and bent by ripples, its colour deepening with the
+// water looked through, the world and the sky reflected, foam along the shores, the sun's glint -- before the game's
+// own water surface is drawn over it, as before. The game says which surfaces (the nearest sixteen in the rooms
+// being drawn), the sky's colours (its fog colour, the time of day's), the sun or moon, and the water's colour in
+// each place.
+static f32 sMergeShipWater[32 + 16 * 8];
+
+// The places whose floors shine (the "Reflective Floors" option, the same pass): the Temple of Time's marble, ice.
+// How much they reflect (0: they do not) and how rough they are (0: a mirror).
+static void Play_MergeShipFloorShine(PlayState* play, f32* shine, f32* rough) {
+    *shine = 0.0f;
+    *rough = 0.0f;
+    switch (play->sceneNum) {
+        case SCENE_TEMPLE_OF_TIME:
+            *shine = 0.45f, *rough = 0.05f;
+            break;
+        case SCENE_ICE_CAVERN:
+            *shine = 0.50f, *rough = 0.12f;
+            break;
+        case SCENE_ZORAS_DOMAIN:
+        case SCENE_ZORAS_FOUNTAIN:
+            // (frozen over while Link is grown)
+            if (LINK_IS_ADULT) {
+                *shine = 0.45f, *rough = 0.10f;
+            }
+            break;
+        default:
+            // (open ground shines a little while it rains)
+            if (!play->envCtx.indoors && play->envCtx.unk_EE[1] > 0) {
+                *shine = 0.22f, *rough = 0.25f;
+            }
+            break;
+    }
+}
+
+static void Play_MergeShipWaterColour(PlayState* play, f32* deep, f32* absorb, f32* keep) {
+    // deep water's colour; how quickly the water gets deep (per unit looked through); what the bed keeps of its
+    // colour under a little water
+    switch (play->sceneNum) {
+        case SCENE_ZORAS_DOMAIN:
+        case SCENE_ZORAS_FOUNTAIN:
+        case SCENE_ZORAS_RIVER:
+            deep[0] = 0.03f, deep[1] = 0.26f, deep[2] = 0.33f, *absorb = 0.0021f;
+            keep[0] = 0.78f, keep[1] = 0.96f, keep[2] = 0.97f;
+            break;
+        case SCENE_LAKE_HYLIA:
+        case SCENE_FISHING_POND:
+            deep[0] = 0.04f, deep[1] = 0.19f, deep[2] = 0.29f, *absorb = 0.0026f;
+            keep[0] = 0.80f, keep[1] = 0.94f, keep[2] = 0.96f;
+            break;
+        case SCENE_WATER_TEMPLE:
+        case SCENE_WATER_TEMPLE_BOSS:
+            deep[0] = 0.03f, deep[1] = 0.14f, deep[2] = 0.27f, *absorb = 0.0030f;
+            keep[0] = 0.74f, keep[1] = 0.88f, keep[2] = 0.97f;
+            break;
+        case SCENE_JABU_JABU:
+        case SCENE_JABU_JABU_BOSS:
+        case SCENE_BOTTOM_OF_THE_WELL:
+            deep[0] = 0.10f, deep[1] = 0.10f, deep[2] = 0.06f, *absorb = 0.0060f;
+            keep[0] = 0.86f, keep[1] = 0.84f, keep[2] = 0.70f;
+            break;
+        default:
+            if (play->envCtx.indoors) {
+                deep[0] = 0.04f, deep[1] = 0.10f, deep[2] = 0.14f, *absorb = 0.0045f;
+                keep[0] = 0.78f, keep[1] = 0.88f, keep[2] = 0.90f;
+            } else {
+                deep[0] = 0.05f, deep[1] = 0.18f, deep[2] = 0.24f, *absorb = 0.0032f;
+                keep[0] = 0.80f, keep[1] = 0.93f, keep[2] = 0.94f;
+            }
+            break;
+    }
+}
+
+static void Play_MergeShipWater(PlayState* play) {
+    f32* w = sMergeShipWater;
+    CollisionHeader* col = play->colCtx.colHeader;
+    f32 distance2[16];
+    s32 count = 0;
+    s32 i;
+    s32 n;
+    Gfx* gfx;
+    GraphicsContext* gfxCtx = play->state.gfxCtx;
+    s32 water = CVarGetInteger("gMergeShip.Water", 0) && col != NULL && col->waterBoxes != NULL;
+    f32 shine = 0.0f;
+    f32 rough = 0.0f;
+    f32 daylight = 0.0f;
+    if (!MergeShipPort3ds_ShadowsSupported()) {
+        return;
+    }
+    if (CVarGetInteger("gMergeShip.FloorReflections", 0)) {
+        Play_MergeShipFloorShine(play, &shine, &rough);
+    }
+    // (Zora's Domain is frozen over while Link is grown)
+    if (play->sceneNum == SCENE_ZORAS_DOMAIN && LINK_IS_ADULT) {
+        water = false;
+    }
+    if (!water && shine <= 0.0f) {
+        return;
+    }
+    // the nearest sixteen surfaces of the rooms being drawn, by how far their rectangles are from the eye
+    for (i = 0; water && i < col->numWaterBoxes; i++) {
+        WaterBox* box = &col->waterBoxes[i];
+        s32 room = WATERBOX_ROOM(box->properties);
+        f32 x0 = box->xMin;
+        f32 z0 = box->zMin;
+        f32 x1 = box->xMin + box->xLength;
+        f32 z1 = box->zMin + box->zLength;
+        f32 dx;
+        f32 dz;
+        f32 d2;
+        s32 slot;
+        f32* b;
+
+        // (indoors only the rooms being drawn: a dungeon's rooms lie over one another. Out of doors every room's
+        // water is seen across the land, as Zora's Domain's pool is from its entrance)
+        if (play->envCtx.indoors && room != 0x3F && room != play->roomCtx.curRoom.num &&
+            room != play->roomCtx.prevRoom.num) {
+            continue;
+        }
+        if (box->xLength <= 0 || box->zLength <= 0) {
+            continue;
+        }
+        dx = play->view.eye.x < x0 ? x0 - play->view.eye.x : (play->view.eye.x > x1 ? play->view.eye.x - x1 : 0.0f);
+        dz = play->view.eye.z < z0 ? z0 - play->view.eye.z : (play->view.eye.z > z1 ? play->view.eye.z - z1 : 0.0f);
+        d2 = SQ(dx) + SQ(dz);
+        slot = count;
+        if (slot == 16) {
+            if (d2 >= distance2[15]) {
+                continue;
+            }
+            slot = 15;
+        } else {
+            count++;
+        }
+        while (slot > 0 && distance2[slot - 1] > d2) {
+            distance2[slot] = distance2[slot - 1];
+            for (n = 0; n < 8; n++) {
+                w[32 + slot * 8 + n] = w[32 + (slot - 1) * 8 + n];
+            }
+            slot--;
+        }
+        distance2[slot] = d2;
+        b = &w[32 + slot * 8];
+        b[0] = x0;
+        b[1] = z0;
+        b[2] = x1;
+        b[3] = z1;
+        b[4] = box->ySurface;
+        b[5] = b[6] = b[7] = 0.0f;
+    }
+    if (count == 0 && shine <= 0.0f) {
+        return;
+    }
+    w[0] = count;
+    w[1] = 0.0f;
+    w[24] = shine;
+    w[25] = rough;
+    w[26] = w[27] = w[28] = w[29] = w[30] = w[31] = 0.0f;
+    w[2] = CLAMP(CVarGetInteger("gMergeShip.WaterStrength", 100), 0, 100) / 100.0f;
+    w[3] = CLAMP(CVarGetInteger("gMergeShip.WaterRipples", 100), 0, 200) / 100.0f;
+    // the sun by day, the moon by night (across the sky from it, and dimmer); none indoors
+    w[4] = 0.0f;
+    w[5] = 1.0f;
+    w[6] = 0.0f;
+    w[7] = 0.0f;
+    if (!play->envCtx.indoors && !play->envCtx.sunMoonDisabled) {
+        Vec3f sun = play->envCtx.sunPos;
+        f32 length = sqrtf(SQ(sun.x) + SQ(sun.y) + SQ(sun.z));
+
+        if (length > 1.0f) {
+            f32 glint = 1.0f;
+
+            if (sun.y < 0.0f) {
+                sun.x = -sun.x;
+                sun.y = -sun.y;
+                sun.z = -sun.z;
+                glint = 0.35f;
+            }
+            // (none at the horizon)
+            glint *= CLAMP((sun.y / length - 0.03f) / 0.15f, 0.0f, 1.0f);
+            if (glint > 0.0f && sun.y > 0.0f && play->envCtx.sunPos.y > 0.0f) {
+                daylight = glint;
+            }
+            w[4] = sun.x / length;
+            w[5] = sun.y / length;
+            w[6] = sun.z / length;
+            w[7] = glint;
+        }
+    }
+    // the sky at the horizon is the fog's colour; overhead, deeper and bluer
+    w[8] = play->lightCtx.fogColor[0] / 255.0f;
+    w[9] = play->lightCtx.fogColor[1] / 255.0f;
+    w[10] = play->lightCtx.fogColor[2] / 255.0f;
+    w[11] = 0.85f;
+    w[12] = MIN(w[8] * 0.55f, 1.0f);
+    w[13] = MIN(w[9] * 0.75f, 1.0f);
+    w[14] = MIN(w[10] * 1.05f, 1.0f);
+    if (!play->envCtx.indoors) {
+        // (the open sky the water reflects is bluer and brighter than the fog by day)
+        static const f32 sSkyLow[3] = { 0.78f, 0.86f, 0.95f };
+        static const f32 sSkyHigh[3] = { 0.42f, 0.60f, 0.92f };
+
+        for (i = 0; i < 3; i++) {
+            w[8 + i] = LERP(w[8 + i], sSkyLow[i], 0.45f * daylight);
+            w[12 + i] = LERP(w[12 + i], sSkyHigh[i], 0.65f * daylight);
+        }
+    }
+    w[15] = CVarGetInteger("gMergeShip.WaterFoam", 1) ? 0.8f : 0.0f;
+    Play_MergeShipWaterColour(play, &w[16], &w[19], &w[20]);
+    w[23] = 1.0f;
+    if (play->envCtx.indoors) {
+        // (indoors no sky: what is reflected where nothing is met is the room's own dimness)
+        w[8] *= 0.6f, w[9] *= 0.6f, w[10] *= 0.6f;
+        w[12] *= 0.5f, w[13] *= 0.5f, w[14] *= 0.5f;
+        w[11] = 0.6f;
+    }
+
+    OPEN_DISPS(gfxCtx);
+    gfx = POLY_XLU_DISP;
+    gfx->words.w0 = (0x4Fu << 24) | (15u << 16); // G_REGS_EX 15: the water
+    gfx->words.w1 = (uintptr_t)w;
+    gfx++;
+    POLY_XLU_DISP = gfx;
+    CLOSE_DISPS(gfxCtx);
+}
+
+// MergeShip2 plants that give way (the "Plants Give Way" part of "Grass Moves in the Wind"; libultraship G_REGS_EX
+// 17): what moves through the grass, the bushes and the trees pushes them aside where they stand in the wind --
+// Link's feet (harder while he runs or rolls), his blade while he swings it, and Epona under him. The renderer bends
+// each plant outward from them, the more the closer, on every drawn frame.
+static f32 sMergeShipPlantPush[4 + 8 * 5];
+
+static void Play_MergeShipPlantPush(PlayState* play) {
+    Player* player = GET_PLAYER(play);
+    f32* p = sMergeShipPlantPush;
+    s32 n = 0;
+    GraphicsContext* gfxCtx = play->state.gfxCtx;
+    Gfx* gfx;
+
+    if (!CVarGetInteger("gMergeShip.GrassWind", 0) || !CVarGetInteger("gMergeShip.PlantsGiveWay", 1) ||
+        player == NULL) {
+        return;
+    }
+#define PLANT_PUSHER(x, y, z, reach, force)   \
+    do {                                      \
+        f32* q = &p[4 + n * 5];               \
+        q[0] = (x), q[1] = (y), q[2] = (z);   \
+        q[3] = (reach), q[4] = (force);       \
+        n++;                                  \
+    } while (0)
+    if (player->rideActor != NULL) {
+        Actor* horse = player->rideActor;
+
+        PLANT_PUSHER(horse->world.pos.x, horse->world.pos.y, horse->world.pos.z, 70.0f,
+                     1.4f + CLAMP(horse->speedXZ, 0.0f, 20.0f) * 0.06f);
+    } else {
+        // (wading through it parts it; running and rolling push it harder)
+        PLANT_PUSHER(player->actor.world.pos.x, player->actor.world.pos.y, player->actor.world.pos.z,
+                     LINK_IS_ADULT ? 34.0f : 27.0f, 1.0f + CLAMP(player->actor.speedXZ, 0.0f, 12.0f) * 0.09f);
+    }
+    if (player->meleeWeaponState != 0) {
+        // the blade swung through the grass: its tip and its middle
+        WeaponInfo* blade = &player->meleeWeaponInfo[0];
+
+        PLANT_PUSHER(blade->tip.x, blade->tip.y - 20.0f, blade->tip.z, 55.0f, 2.6f);
+        PLANT_PUSHER((blade->tip.x + blade->base.x) * 0.5f, (blade->tip.y + blade->base.y) * 0.5f - 20.0f,
+                     (blade->tip.z + blade->base.z) * 0.5f, 40.0f, 2.0f);
+    }
+#undef PLANT_PUSHER
+    p[0] = n;
+    p[1] = p[2] = p[3] = 0.0f;
+
+    OPEN_DISPS(gfxCtx);
+    gfx = POLY_OPA_DISP;
+    gfx->words.w0 = (0x4Fu << 24) | (17u << 16); // G_REGS_EX 17: what pushes the plants aside
+    gfx->words.w1 = (uintptr_t)p;
+    gfx++;
+    POLY_OPA_DISP = gfx;
+    CLOSE_DISPS(gfxCtx);
+}
+
+// MergeShip2 weather and particles (the "Weather & Particles" option; libultraship G_REGS_EX 18, gfx_direct3d11.cpp
+// ApplyParticles): the air about Link has something in it, by place and time -- rain whenever the game rains, leaves
+// falling in the forests, pollen drifting in the sun over open country (dust in the light indoors), fireflies over
+// fields and water at night, embers rising where there is fire. The game says the kinds; the renderer moves and
+// draws them. `slot` is the place kept for the command at the head of the overlay's list (the world is finished
+// there; the picture's look comes after it).
+static f32 sMergeShipParticles[8 + 4 * 12];
+
+static void Play_MergeShipParticles(PlayState* play, Gfx* slot) {
+    Player* player = GET_PLAYER(play);
+    f32* p = sMergeShipParticles;
+    s32 n = 0;
+    s32 outdoors = !play->envCtx.indoors;
+    s32 night = gSaveContext.nightFlag != 0;
+    s32 rain = play->envCtx.unk_EE[1];
+    f32 ground;
+    f32 amount = CLAMP(CVarGetInteger("gMergeShip.ParticleAmount", 100), 10, 200) / 100.0f;
+    GraphicsContext* gfxCtx = play->state.gfxCtx;
+    Gfx* gfx;
+
+    if (slot == NULL || player == NULL || !CVarGetInteger("gMergeShip.Particles", 0) ||
+        !MergeShipPort3ds_ShadowsSupported()) {
+        return;
+    }
+    ground = player->actor.world.pos.y;
+#define PARTICLES(kind, count, reach, height, middle, r, g, b, a, size, speed)                    \
+    do {                                                                                          \
+        f32* k = &p[8 + n * 12];                                                                  \
+        k[0] = (kind), k[1] = (s32)((count) * amount), k[2] = (reach), k[3] = (height);           \
+        k[4] = (middle), k[5] = (r), k[6] = (g), k[7] = (b), k[8] = (a), k[9] = (size);           \
+        k[10] = (speed), k[11] = 0.0f;                                                            \
+        n++;                                                                                      \
+    } while (0)
+    if (rain > 0 && outdoors) {
+        PARTICLES(1, MIN(rain * 70, 2400), 520.0f, 380.0f, play->view.eye.y, 0.74f, 0.80f, 0.90f, 0.34f, 22.0f,
+                  950.0f);
+    }
+    switch (play->sceneNum) {
+        case SCENE_KOKIRI_FOREST:
+        case SCENE_LOST_WOODS:
+        case SCENE_SACRED_FOREST_MEADOW:
+            PARTICLES(2, 90, 600.0f, 260.0f, ground + 130.0f, 0.36f, 0.62f, 0.22f, 0.95f, 3.2f, 35.0f);
+            break;
+        case SCENE_KAKARIKO_VILLAGE:
+        case SCENE_GRAVEYARD:
+            PARTICLES(2, 40, 600.0f, 260.0f, ground + 130.0f, 0.55f, 0.52f, 0.22f, 0.95f, 3.0f, 35.0f);
+            break;
+        case SCENE_DEATH_MOUNTAIN_CRATER:
+        case SCENE_FIRE_TEMPLE:
+            PARTICLES(5, 260, 500.0f, 300.0f, ground + 100.0f, 1.0f, 0.42f, 0.10f, 0.9f, 1.6f, 45.0f);
+            break;
+        case SCENE_GORON_CITY:
+            PARTICLES(5, 110, 500.0f, 260.0f, ground + 80.0f, 1.0f, 0.48f, 0.14f, 0.8f, 1.4f, 40.0f);
+            break;
+        default:
+            break;
+    }
+    if (outdoors && rain == 0) {
+        switch (play->sceneNum) {
+            case SCENE_HYRULE_FIELD:
+            case SCENE_KOKIRI_FOREST:
+            case SCENE_LOST_WOODS:
+            case SCENE_SACRED_FOREST_MEADOW:
+            case SCENE_LAKE_HYLIA:
+            case SCENE_LON_LON_RANCH:
+            case SCENE_ZORAS_RIVER:
+            case SCENE_KAKARIKO_VILLAGE:
+                if (night) {
+                    // fireflies over the grass and the water
+                    PARTICLES(4, 70, 700.0f, 150.0f, ground + 50.0f, 0.75f, 1.0f, 0.35f, 0.9f, 2.2f, 0.0f);
+                } else {
+                    // pollen drifting in the sun
+                    PARTICLES(3, 220, 450.0f, 160.0f, ground + 60.0f, 1.0f, 0.95f, 0.75f, 0.35f, 1.1f, 0.0f);
+                }
+                break;
+            default:
+                break;
+        }
+    } else if (!outdoors && play->sceneNum == SCENE_TEMPLE_OF_TIME) {
+        // dust floating in the temple's light
+        PARTICLES(3, 160, 450.0f, 200.0f, ground + 90.0f, 1.0f, 0.96f, 0.85f, 0.28f, 0.9f, 0.0f);
+    }
+#undef PARTICLES
+    if (n == 0) {
+        return;
+    }
+    p[0] = n;
+    p[1] = 0.0f;
+    // the wind: the grass's way (renderer's SwayAt), a breeze
+    p[2] = 22.0f;
+    p[3] = 16.0f;
+    p[4] = !outdoors ? 0.7f : (night ? 0.25f : 1.0f);
+    p[5] = p[6] = p[7] = 0.0f;
+    slot->words.w1 = (uintptr_t)p;
+
+    // (the world's camera, for drawing them: kept at the head of the world)
+    OPEN_DISPS(gfxCtx);
+    gfx = POLY_XLU_DISP;
+    gfx->words.w0 = (0x4Fu << 24) | (13u << 16); // G_REGS_EX 13: the camera in effect is the world's
+    gfx->words.w1 = 0;
+    gfx++;
+    POLY_XLU_DISP = gfx;
+    CLOSE_DISPS(gfxCtx);
+}
+
 // MergeShip2 real-time shadows (the "Real-Time Shadows" option; libultraship fast/interpreter.cpp, "MergeShip2
 // real-time shadows"). The renderer draws the frame once more as the light sees it and darkens what lies in shadow;
 // the game says where the light is and where in the frame the darkening goes: behind the world's opaque surfaces
@@ -1688,21 +2132,120 @@ static f32 sMergeShipFocusWide; // how far either side of it stays sharp
 // MergeShip2: a full-screen blur amount (0..1) the Zelda Engine mod sets while its item/mask row is open
 f32 gMergeShipOverlayBlur = 0.0f;
 
+// MergeShip2: a patch of ground heights around the camera. The samples stay at fixed places in the scene
+// as the camera moves. At the lake the mist rests on the water where it stands above the bed.
+static void Play_MergeShipMistGround(PlayState* play, f32* p) {
+    s32 z, x;
+    p[12] = (floorf(play->view.eye.x / 1600.0f) - 1.0f) * 1600.0f;
+    p[13] = (floorf(play->view.eye.z / 1600.0f) - 1.0f) * 1600.0f;
+    for (z = 0; z < 4; z++) {
+        for (x = 0; x < 4; x++) {
+            Vec3f pos = { p[12] + x * 1600.0f, play->colCtx.maxBounds.y, p[13] + z * 1600.0f };
+            CollisionPoly poly;
+            WaterBox* water;
+            f32 surface = pos.y;
+            f32 floorY = BgCheck_AnyRaycastFloor1(&play->colCtx, &poly, &pos);
+            if (WaterBox_GetSurface1(play, &play->colCtx, pos.x, pos.z, &surface, &water)) {
+                floorY = MAX(floorY, surface);
+            }
+            p[32 + z * 4 + x] = MAX(floorY, play->colCtx.minBounds.y);
+        }
+    }
+}
+
+// MergeShip2: keep console and menu values within the same strength range.
+static f32 Play_MergeShipPostStrength(const char* name, s32 defaultPercent) {
+    s32 percent = CVarGetInteger(name, defaultPercent);
+    return CLAMP(percent, 0, 100) * 0.01f;
+}
+
 static void Play_MergeShipPost(PlayState* play, Gfx* slot) {
     GraphicsContext* gfxCtx = play->state.gfxCtx;
     s32 glow = CVarGetInteger("gMergeShip.Glow", 0);
     s32 film = CVarGetInteger("gMergeShip.FilmLook", 0);
     s32 corners = CVarGetInteger("gMergeShip.Vignette", 0);
     s32 blur = CVarGetInteger("gMergeShip.FocusBlur", 0);
+    // MergeShip2: the forest can use fixed lighting outdoors. Camera_UpdateWater sets bit 0x100 under water.
+    s32 country = play->sceneNum == SCENE_HYRULE_FIELD || play->sceneNum == SCENE_LAKE_HYLIA ||
+                  play->sceneNum == SCENE_LON_LON_RANCH || play->sceneNum == SCENE_KOKIRI_FOREST;
+    s32 outdoors = (country || !play->envCtx.indoors) && !(GET_ACTIVE_CAM(play)->unk_14C & 0x100);
+    s32 sky = outdoors && !play->envCtx.skyboxDisabled &&
+              (play->skyboxId == SKYBOX_NORMAL_SKY || play->skyboxId == SKYBOX_CUTSCENE_MAP);
+    s32 haze = outdoors && CVarGetInteger("gMergeShip.DistanceHaze", 0);
+    s32 mist = outdoors && country && CVarGetInteger("gMergeShip.LowMist", 0);
+    s32 shafts = sky && !play->envCtx.sunMoonDisabled && play->envCtx.sunPos.y > 0.0f &&
+                 CVarGetInteger("gMergeShip.SunShafts", 0);
+    s32 clouds = sky && CVarGetInteger("gMergeShip.DriftingClouds", 0);
+    s32 edges = CVarGetInteger("gMergeShip.SmoothEdges", 0);
+    s32 picture = glow || film || corners || blur || gMergeShipOverlayBlur > 0.0f;
     f32* p = sMergeShipPost;
     Gfx* gfx;
 
-    if (slot == NULL || (!glow && !film && !corners && !blur && gMergeShipOverlayBlur <= 0.0f) ||
+    if (slot == NULL || (!picture && !haze && !mist && !shafts && !clouds && !edges) ||
         !MergeShipPort3ds_ShadowsSupported()) {
         sMergeShipFocus = 0.0f;
         return;
     }
     memset(sMergeShipPost, 0, sizeof(sMergeShipPost));
+    // MergeShip2: the four layers of air, and smoothing of the finished world picture.
+    p[19] = edges ? 1.0f : 0.0f;
+    if (haze || mist || shafts || clouds) {
+        f32 elevation = Math_CosS(gSaveContext.dayTime - 0x8000);
+        s32 i;
+        p[14] = CLAMP((elevation + 0.16f) * 2.5f, 0.0f, 1.0f);
+        p[15] = CLAMP(1.0f - fabsf(elevation) * 3.0f, 0.0f, 1.0f);
+        p[20] = haze ? Play_MergeShipPostStrength("gMergeShip.DistanceHazeStrength", 45) : 0.0f;
+        p[21] = mist ? Play_MergeShipPostStrength("gMergeShip.LowMistStrength", 40) : 0.0f;
+        if (p[21] > 0.0f && play->colCtx.colHeader != NULL) {
+            Play_MergeShipMistGround(play, p);
+        } else {
+            p[21] = 0.0f;
+        }
+        if (shafts) {
+            Vec3f sun = play->envCtx.sunPos;
+            Vec3f at = { play->view.eye.x + sun.x, play->view.eye.y + sun.y, play->view.eye.z + sun.z };
+            Vec3f clip;
+            f32 w;
+            SkinMatrix_Vec3fMtxFMultXYZW(&play->viewProjectionMtxF, &at, &clip, &w);
+            p[28] = p[29] = -2.0f;
+            if (w > 0.001f) {
+                f32 mirror = CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? -1.0f : 1.0f;
+                p[28] = 0.5f + 0.5f * clip.x / w * mirror * (4.0f / 3.0f) / OTRGetAspectRatio();
+                p[29] = 0.5f - 0.5f * clip.y / w;
+            }
+            // The renderer can also project this direction with the camera of an in-between frame.
+            p[16] = sun.x;
+            p[17] = sun.y;
+            p[18] = sun.z;
+            p[22] = Play_MergeShipPostStrength("gMergeShip.SunShaftsStrength", 35) *
+                    CLAMP(sun.y / 650.0f, 0.0f, 1.0f);
+        }
+        p[23] = clouds ? Play_MergeShipPostStrength("gMergeShip.DriftingCloudsStrength", 35) : 0.0f;
+        for (i = 0; i < 3; i++) {
+            // Use the fog the game draws and the same sky filter it applies in cloudy weather.
+            f32 fog = play->lightCtx.fogColor[i] / 255.0f;
+            if (play->envCtx.customSkyboxFilter) {
+                f32 filter = play->envCtx.skyboxFilterColor[i] / 255.0f;
+                fog += (filter - fog) * (play->envCtx.skyboxFilterColor[3] / 255.0f);
+            }
+            p[24 + i] = fog;
+        }
+        // fogNear is the N64 fog coordinate (up to 1000), fogFar is the camera's far plane in world units.
+        p[27] = MAX(600.0f, play->lightCtx.fogFar * 0.45f *
+                    CLAMP((play->lightCtx.fogNear - 750.0f) / 246.0f, 0.25f, 1.0f));
+        if (p[21] > 0.0f || p[23] > 0.0f) {
+            f32 dx = play->envCtx.windDirection.x;
+            f32 dz = play->envCtx.windDirection.z;
+            f32 length = sqrtf(dx * dx + dz * dz);
+            f32 speed = 0.012f + CLAMP(play->envCtx.windSpeed, 0.0f, 100.0f) * 0.0004f;
+            p[30] = length > 0.0f ? dx / length * speed : 0.0f;
+            p[31] = length > 0.0f ? dz / length * speed : 0.0f;
+        }
+    }
+    if (!picture && !(p[19] || p[20] || p[21] || p[22] || p[23])) {
+        sMergeShipFocus = 0.0f;
+        return;
+    }
     if (glow) {
         p[0] = 0.70f;
         p[1] = CLAMP(CVarGetInteger("gMergeShip.GlowStrength", 100), 10, 200) / 100.0f;
@@ -1787,6 +2330,7 @@ void Play_Draw(PlayState* play) {
     Lights* sp228;
     Vec3f sp21C;
     Gfx* mergeShipPostSlot = NULL; // (MergeShip2: Play_MergeShipPost)
+    Gfx* mergeShipParticleSlot = NULL; // (MergeShip2: Play_MergeShipParticles)
 
     // #region SOH [Port] Frame buffer effects for pause menu
     // Track render size when paused and that a copy was performed
@@ -1884,6 +2428,10 @@ void Play_Draw(PlayState* play) {
         // MergeShip2, the finished picture's glow and look: a place for its command here, where the overlay's list
         // has nothing of the game's yet (its fades, the HUD and the text come after and stay as they are). It is
         // filled in where the world's drawing starts, and stays empty when the world is not drawn.
+        // (MergeShip2 weather and particles: drawn first, so the picture's look takes them in too)
+        mergeShipParticleSlot = OVERLAY_DISP++;
+        mergeShipParticleSlot->words.w0 = (0x4Fu << 24) | (18u << 16); // G_REGS_EX 18
+        mergeShipParticleSlot->words.w1 = 0;
         mergeShipPostSlot = OVERLAY_DISP++;
         mergeShipPostSlot->words.w0 = (0x4Fu << 24) | (12u << 16); // G_REGS_EX 12
         mergeShipPostSlot->words.w1 = 0;
@@ -1958,7 +2506,13 @@ void Play_Draw(PlayState* play) {
 
         // MergeShip2 real-time shadows: the world is drawn from here on
         Play_MergeShipShadows(play);
+        // MergeShip2 plants that give way (before any plant is drawn)
+        Play_MergeShipPlantPush(play);
+        // MergeShip2 water: drawn after the shadows' darkening (the bed under it is shadowed), before what fades
+        Play_MergeShipWater(play);
+        Play_MergeShipRelief(play);
         Play_MergeShipPost(play, mergeShipPostSlot);
+        Play_MergeShipParticles(play, mergeShipParticleSlot);
 
         if ((HREG(80) != 10) || (HREG(83) != 0)) {
             if (play->skyboxId && (play->skyboxId != SKYBOX_UNSET_1D) && !play->envCtx.skyboxDisabled) {

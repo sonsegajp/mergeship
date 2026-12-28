@@ -24,8 +24,8 @@ class Anchor;
 struct MsSharedSave;
 // Milliseconds on a clock that only goes forward (the join window; MS_ANCHOR_KEY_RECV_MS).
 uint64_t MergeShipAnchor_NowMs();
-// Anchor::Enable, first thing: become a view of the host's connection (once), if there is one and
-// MS_CVAR_ANCHOR_SHARED_CONNECTION is on.
+// Anchor::Enable, first thing: become a view of the host's connection (once), if there is one (always, in
+// mergeship.exe: both worlds on one server and in one room).
 void MergeShipAnchor_AttachHost(Anchor* anchor);
 // Anchor::Enable, before connecting: when Hyrule already connected, adopt its room settings; otherwise publish ours.
 void MergeShipAnchor_BeforeEnable(Anchor* anchor);

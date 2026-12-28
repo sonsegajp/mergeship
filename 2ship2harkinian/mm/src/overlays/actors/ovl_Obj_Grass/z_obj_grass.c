@@ -460,6 +460,8 @@ void ObjGrass_InitDraw(ObjGrass* this, PlayState* play) {
     }
 }
 
+// MergeShip2: the field manager uses the same bush vertices for nearby and fading tufts. Scope the wind
+// to each accepted plant so a randomizer draw override never lends it to something else.
 void ObjGrass_DrawOpa(Actor* thisx, PlayState* play2) {
     ObjGrass* this = (ObjGrass*)thisx;
     PlayState* play = play2;
@@ -494,12 +496,12 @@ void ObjGrass_DrawOpa(Actor* thisx, PlayState* play2) {
                         rot.y = grassElem->rotY;
                         Matrix_SetTranslateRotateYXZ(grassElem->pos.x, grassElem->pos.y, grassElem->pos.z, &rot);
                         Matrix_Scale(this->actor.scale.x, this->actor.scale.y, this->actor.scale.z, MTXMODE_APPLY);
-                        if (grassElem->flags & OBJ_GRASS_ELEM_ANIM) {
+                        if (!gMergeShipGrassWind && (grassElem->flags & OBJ_GRASS_ELEM_ANIM)) {
                             ObjGrass_OverrideMatrixCurrent(&this->distortionMtx[j]);
                         }
 
                         MATRIX_FINALIZE_AND_LOAD(POLY_OPA_DISP++, play->state.gfxCtx);
-                        gSPDisplayList(POLY_OPA_DISP++, gObjGrass_D_809AAAE0);
+                        Gfx_MergeShipDrawPlant(&POLY_OPA_DISP, gObjGrass_D_809AAAE0, gMergeShipBushSway);
                     }
                     FrameInterpolation_RecordCloseChild();
                 }
@@ -540,7 +542,7 @@ void ObjGrass_DrawXlu(Actor* thisx, PlayState* play) {
 
                         MATRIX_FINALIZE_AND_LOAD(POLY_XLU_DISP++, play->state.gfxCtx);
                         gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, 255, 255, 255, grassElem->alpha);
-                        gSPDisplayList(POLY_XLU_DISP++, gObjGrass_D_809AAAE0);
+                        Gfx_MergeShipDrawPlant(&POLY_XLU_DISP, gObjGrass_D_809AAAE0, gMergeShipBushSway);
                     }
                     FrameInterpolation_RecordCloseChild();
                 }

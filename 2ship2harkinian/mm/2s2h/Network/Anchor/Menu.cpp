@@ -209,11 +209,6 @@ void AnchorInstructionsMenu(WidgetInfo& info) {
 void MergeShipOptions(WidgetInfo& info) {
     ImGui::SeparatorText("MergeShip2");
     UIWidgets::CVarCheckbox(
-        "One Anchor Connection for Both Worlds", MS_CVAR_ANCHOR_SHARED_CONNECTION,
-        UIWidgets::CheckboxOptions().DefaultValue(true).Tooltip(
-            "In mergeship.exe, Termina and Hyrule share one Anchor connection: going through the door never leaves "
-            "the room. Takes effect the next time Anchor is enabled. No effect in 2ship.exe."));
-    UIWidgets::CVarCheckbox(
         "Receive Items From the Other World", MS_CVAR_ANCHOR_CROSS_WORLD_ITEMS,
         UIWidgets::CheckboxOptions().DefaultValue(true).Tooltip(
             "An item a teammate finds in Hyrule reaches you in Termina (and the other way round), through the "

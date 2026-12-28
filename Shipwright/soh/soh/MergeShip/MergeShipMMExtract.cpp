@@ -41,6 +41,14 @@
 #include <windows.h>
 #include <commdlg.h>
 #pragma comment(lib, "comdlg32.lib")
+#include <winhttp.h> // MergeShip2: MergeShip_HttpGet (Skull Kid seeds)
+#pragma comment(lib, "winhttp.lib")
+#define MERGESHIP_MODFINDER_PC_IMPL // the PC Mod Finder's downloads and unpacking (Settings -> Mod Finder)
+#include <mergeship/ModFinderPc.hpp>
+#endif
+#ifdef __EMSCRIPTEN__
+#include <cstring>
+#include <emscripten/fetch.h> // MergeShip2: MergeShip_HttpGet in the browser (the host links -sFETCH)
 #endif
 
 extern "C" uint32_t CRC32C(unsigned char* data, size_t dataSize);
@@ -320,5 +328,109 @@ bool MergeShip_OfferMajorasMaskExtraction(const std::string& existingInvalidPath
         }
         return true;
     }
+#endif
+}
+
+// MergeShip2 (user 2026-12-14: "find a way to load randomizer jsons thru discord"): one HTTPS GET for the Skull Kid
+// seed loader (SohMenuMergeShip.cpp). Lives here because this file already speaks the Windows API; a new file would
+// re-run soh's CMake glob. Returns false with a reason in `err` (no TLS stack elsewhere yet: Android says so).
+bool MergeShip_HttpGet(const std::string& url, std::string& out, std::string& err, size_t maxBytes) {
+    out.clear();
+#ifdef _WIN32
+    std::wstring wurl(url.begin(), url.end());
+    URL_COMPONENTS parts = { sizeof(parts) };
+    wchar_t host[256] = {}, path[2048] = {};
+    parts.lpszHostName = host;
+    parts.dwHostNameLength = 255;
+    parts.lpszUrlPath = path;
+    parts.dwUrlPathLength = 2047;
+    if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS) {
+        err = "not an https link";
+        return false;
+    }
+    std::wstring fullPath = path;
+    HINTERNET session = WinHttpOpen(L"MergeShip2-SkullKid/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                    WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET connect = session ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
+    HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", fullPath.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                                     WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
+                                : nullptr;
+    bool ok = false;
+    if (request != nullptr) {
+        WinHttpSetTimeouts(request, 10000, 10000, 20000, 30000);
+        if (WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(request, nullptr)) {
+            DWORD status = 0, size = sizeof(status);
+            WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                                &status, &size, WINHTTP_NO_HEADER_INDEX);
+            if (status == 200) {
+                ok = true;
+                for (;;) {
+                    DWORD avail = 0;
+                    if (!WinHttpQueryDataAvailable(request, &avail)) {
+                        ok = false;
+                        err = "the download broke off";
+                        break;
+                    }
+                    if (avail == 0) {
+                        break;
+                    }
+                    if (out.size() + avail > maxBytes) {
+                        ok = false;
+                        err = "the file is too big";
+                        break;
+                    }
+                    std::string chunk(avail, '\0');
+                    DWORD got = 0;
+                    if (!WinHttpReadData(request, chunk.data(), avail, &got)) {
+                        ok = false;
+                        err = "the download broke off";
+                        break;
+                    }
+                    out.append(chunk.data(), got);
+                }
+            } else {
+                err = status == 404 ? "no seed with that code" : "the server answered " + std::to_string(status);
+            }
+        } else {
+            err = "could not reach the server";
+        }
+    } else {
+        err = "could not open the connection";
+    }
+    if (request) WinHttpCloseHandle(request);
+    if (connect) WinHttpCloseHandle(connect);
+    if (session) WinHttpCloseHandle(session);
+    return ok;
+#elif defined(__EMSCRIPTEN__)
+    // The browser (web/build_web.ps1): the Fetch API, synchronously, which a worker thread may do (the loader runs
+    // this on its own std::thread). Cross-origin links need CORS (Discord's CDN sends it).
+    emscripten_fetch_attr_t attr;
+    emscripten_fetch_attr_init(&attr);
+    strcpy(attr.requestMethod, "GET");
+    attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY | EMSCRIPTEN_FETCH_SYNCHRONOUS | EMSCRIPTEN_FETCH_REPLACE;
+    emscripten_fetch_t* fetch = emscripten_fetch(&attr, url.c_str());
+    if (fetch == nullptr) {
+        err = "could not start the download";
+        return false;
+    }
+    bool ok = false;
+    if (fetch->status == 200 && fetch->numBytes <= maxBytes) {
+        out.assign(fetch->data, (size_t)fetch->numBytes);
+        ok = true;
+    } else if (fetch->status == 200) {
+        err = "the file is too big";
+    } else {
+        err = fetch->status == 404 ? "no seed with that code"
+              : fetch->status == 0 ? "could not reach the server"
+                                   : "the server answered " + std::to_string(fetch->status);
+    }
+    emscripten_fetch_close(fetch);
+    return ok;
+#else
+    (void)url;
+    (void)maxBytes;
+    err = "downloading seeds isn't available on this platform yet: put the .json in the Randomizer folder";
+    return false;
 #endif
 }

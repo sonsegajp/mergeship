@@ -26,6 +26,13 @@
 #include "soh/MergeShip/MergeShipSettingsSync.h"
 #include "soh/ShipInit.hpp"
 #include <mergeship/MenuMirror.hpp> // BUG-0096: each menu shows the other game's settings
+#ifdef __EMSCRIPTEN__
+#include <atomic>
+#include <chrono>
+#include <thread>
+#include "soh/Extractor/Extract.h" // MsEngine_ExtractRom (browser)
+#include "soh/Network/Anchor/Anchor.h" // (single-threaded: the Anchor link is pumped by the frame)
+#endif
 
 #ifndef LUS_ABI_ID
 #error "LUS_ABI_ID must be defined for this file (see soh/CMakeLists.txt, MERGESHIP_HOSTED)"
@@ -168,6 +175,12 @@ MS_ENGINE_EXPORT int32_t MsEngine_Init(const MsHostServices* host, int32_t argc,
 }
 
 MS_ENGINE_EXPORT int32_t MsEngine_RunFrame(void) {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // (browser, single-threaded: no link thread; the host connection's packets for this engine are taken here)
+    if (Anchor::Instance != nullptr) {
+        Anchor::Instance->HostLinkStep();
+    }
+#endif
     const int32_t running = Graph_RunHostedFrame();
     if (sInputBlocked) {
         sContext->GetControlDeck()->UnblockGameInput(kResumeInputBlockId);
@@ -179,6 +192,67 @@ MS_ENGINE_EXPORT int32_t MsEngine_RunFrame(void) {
     // The door to Termina asked the host for a transfer during this frame (MergeShipHost.cpp).
     return MergeShipHost_TakeTransferRequested() ? MS_FRAME_TRANSFER : MS_FRAME_RUNNING;
 }
+
+#ifdef __EMSCRIPTEN__
+// The browser host (host/main_web.cpp): builds oot.o2r (or oot-mq.o2r) from an Ocarina of Time ROM the player picked
+// on the page, before MsEngine_Init, with SoH's own extractor (torch), the way its first-run flow does
+// (OTRGlobals::RunExtract) without the prompts. The extractor's files (assets/<ROM version>/...) are in /assets (the
+// page unpacks them there; the file system's root is the "install folder"). romPath NULL: 0 = this engine extracts.
+// 2 = not an Ocarina of Time ROM SoH knows (the host then tries Termina's extractor).
+MS_ENGINE_EXPORT int32_t MsEngine_ExtractRom(const char* romPath, const char* destDir,
+                                             void (*progress)(void* user, uint64_t done, uint64_t total), void* user) {
+    if (romPath == nullptr) {
+        return 0;
+    }
+    if (destDir == nullptr) {
+        return 1;
+    }
+    auto extract = std::make_unique<Extractor>();
+    if (!extract->RunFileStandalone(romPath)) {
+        return 2;
+    }
+    std::atomic<size_t> count = 0;
+    std::atomic<size_t> total = 0;
+    bool ok = false;
+    auto work = [&]() {
+        try {
+            ok = extract->CallTorch("/", destDir, &count, &total);
+        } catch (const std::exception& e) {
+            SPDLOG_ERROR("MergeShip2: OoT extraction failed: {}", e.what());
+        } catch (...) {
+            SPDLOG_ERROR("MergeShip2: OoT extraction failed");
+        }
+    };
+#ifdef __EMSCRIPTEN_PTHREADS__
+    std::atomic<bool> finished = false;
+    std::thread worker([&]() {
+        work();
+        finished = true;
+    });
+    while (!finished) {
+        if (progress != nullptr) {
+            progress(user, count, total);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    worker.join();
+#else
+    work(); // (single-threaded: the page shows "building" and waits)
+#endif
+    if (progress != nullptr) {
+        progress(user, count, total);
+    }
+    SPDLOG_INFO("MergeShip2: OoT extraction of {} {}", romPath, ok ? "done" : "FAILED");
+    return ok ? 0 : 4;
+}
+
+extern "C" int OTRGlobals_WebDrawInterpolated(void);
+// The browser host (host/main_web.cpp, found by dlsym, optional): the next interpolated frame of the last game frame,
+// one per animation frame at the display's rate. 1 = drawn, 0 = none left (time for the next game frame).
+MS_ENGINE_EXPORT int32_t MsEngine_DrawInterpolated(void) {
+    return sActive ? OTRGlobals_WebDrawInterpolated() : 0;
+}
+#endif
 
 MS_ENGINE_EXPORT void MsEngine_Suspend(void) {
     if (!sActive) {

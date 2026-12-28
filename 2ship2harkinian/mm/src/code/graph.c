@@ -408,7 +408,7 @@ void RunFrame() {
 
             Graph_StartFrame();
 
-            PadMgr_ThreadEntry(&gPadMgr);
+            PadMgr_ThreadEntry(); // (MergeShip2: it takes none; WebAssembly traps on the mismatched call)
 
             Graph_Update(&runFrameContext.gfxCtx, runFrameContext.gameState);
             // ticksB = GetPerfCounter();

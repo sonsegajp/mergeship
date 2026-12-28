@@ -310,7 +310,21 @@ ResourceFactoryXMLAudioSampleV0::ReadResource(std::shared_ptr<Ship::File> file,
 
             drwav_read_pcm_frames_s16(&wav, numFrames, (int16_t*)audioSample->sample.sampleAddr);
             return audioSample;
-        } else if (strcmp(customFormatStr, "mp3") == 0) {
+        }
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        // MergeShip2 (browser, single-threaded): decoded at once instead of on a decoder thread
+        else if (strcmp(customFormatStr, "mp3") == 0) {
+            Mp3DecoderWorker(audioSample, sampleFile);
+            return audioSample;
+        } else if (strcmp(customFormatStr, "ogg") == 0) {
+            OggDecoderWorker(audioSample, sampleFile, initData);
+            return audioSample;
+        } else if (strcmp(customFormatStr, "flac") == 0) {
+            FlacDecoderWorker(audioSample, sampleFile);
+            return audioSample;
+        }
+#else
+        else if (strcmp(customFormatStr, "mp3") == 0) {
             std::thread fileDecoderThread = std::thread(Mp3DecoderWorker, audioSample, sampleFile);
             fileDecoderThread.detach();
             return audioSample;
@@ -323,6 +337,7 @@ ResourceFactoryXMLAudioSampleV0::ReadResource(std::shared_ptr<Ship::File> file,
             fileDecoderThread.detach();
             return audioSample;
         }
+#endif
     }
     // Not a normal streamed sample. Fallback to the original ADPCM sample to be decoded by the audio engine.
     audioSample->sample.sampleAddr = new uint8_t[size];

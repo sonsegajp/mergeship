@@ -189,6 +189,49 @@ void CarryConfigs(bool exiting) {
     }
 }
 
+// Mods taken out in the Mod Finder while the games had them open (include/mergeship/ModFinderPc.hpp): deleted here, before
+// any game opens the mods folder. One path per line, all of them inside mods\.
+void ApplyModRemovals() {
+    static const wchar_t* kList = L"mods\\mergeship-remove.txt";
+    FILE* file = _wfopen(kList, L"rb");
+    if (file == nullptr) {
+        return;
+    }
+    std::string text;
+    char buffer[4096];
+    for (size_t read = 0; (read = fread(buffer, 1, sizeof(buffer), file)) > 0;) {
+        text.append(buffer, read);
+    }
+    fclose(file);
+    std::string left;
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find('\n', at);
+        end = (end == std::string::npos) ? text.size() : end;
+        std::string line = text.substr(at, end - at);
+        at = end + 1;
+        if (!line.empty() && (line.back() == '\r')) {
+            line.pop_back();
+        }
+        if ((line.rfind("mods/", 0) != 0) || (line.find("..") != std::string::npos)) {
+            continue;
+        }
+        const std::wstring path = Widen(line);
+        if (DeleteFileW(path.c_str()) || (GetLastError() == ERROR_FILE_NOT_FOUND) ||
+            (GetLastError() == ERROR_PATH_NOT_FOUND)) {
+            Logf("mods: removed %s", line.c_str());
+        } else {
+            Logf("warning: mods: %s can't be removed yet", line.c_str());
+            left += line + "\n";
+        }
+    }
+    if (left.empty()) {
+        DeleteFileW(kList);
+    } else if (FILE* out = _wfopen(kList, L"wb")) {
+        fwrite(left.data(), 1, left.size(), out);
+        fclose(out);
+    }
+}
+
 // The shared saves (include/mergeship/SharedSave.h), one per Ocarina of Time file slot, kept next to SoH's own
 // save files (Save/fileN.sav) as Save/mergeship_shared_N.bin. The unsaved debug file (-1) lives only in memory.
 class SharedSaveStore {
@@ -774,6 +817,7 @@ int main(int argc, char** argv) {
         Logf("Zelda Engine mode (SoH only)");
     }
     CarryConfigs(false);
+    ApplyModRemovals();
     Host host(options);
     const int result = host.Run(gameArgc, gameArgv);
     CarryConfigs(true);

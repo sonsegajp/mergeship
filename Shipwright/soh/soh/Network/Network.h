@@ -31,6 +31,12 @@ class Network {
     std::thread hostLinkThread;
     void HostLink();
 
+  public:
+    // One pass of the host link (HostLink's loop body); the browser's single-threaded build calls it every frame
+    bool HostLinkStep();
+
+  private:
+
   protected:
     void HandleRemoteJson(std::string payload, uint64_t hostSeq = 0);
     // MergeShip2: the HANDSHAKE packet, stored by the host and sent first on every (re)connect. Empty: none.

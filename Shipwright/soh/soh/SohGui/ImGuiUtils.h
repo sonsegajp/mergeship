@@ -10,6 +10,9 @@ const char* GetTextureForItemId(uint32_t itemId);
 // MergeShip2 (BUG-0090): the notification icon of any item id -- Ocarina of Time's (the item map) or Majora's Mask's
 // (gItemIcons, mm.o2r), registered the first time it is asked for. nullptr when the item has none.
 const char* MergeShip_NotificationIcon(uint32_t itemId);
+// MergeShip2 (BUG-0185): a texture path as a notification icon, registered with the GUI the first time (a randomizer
+// item's custom icon: the Triforce Piece's was only registered under the item tracker's name, so nothing was drawn).
+const char* MergeShip_NotificationIconPath(const char* path);
 void RegisterImGuiItemIcons();
 
 typedef struct {

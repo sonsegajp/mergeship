@@ -361,5 +361,6 @@ void ObjGrassCarry_Update(Actor* thisx, PlayState* play) {
 }
 
 void ObjGrassCarry_Draw(Actor* this, PlayState* play) {
-    Gfx_DrawDListOpa(play, gKusaBushType1DL);
+    // MergeShip2: the plant keeps its wind as it passes from the field to Link.
+    Gfx_MergeShipDrawPlantOpa(play, gKusaBushType1DL, gMergeShipBushSway);
 }

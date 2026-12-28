@@ -48,8 +48,14 @@ std::string Extract(const std::string& romPath, const std::string& srcDir, const
             }
         });
 
-        // Init is the whole run; it calls Process() internally.
+        // Init is the whole run; it calls Process() internally -- except in the browser build, where torch leaves
+        // Process() to its caller (Companion.cpp: "#ifndef __EMSCRIPTEN__ // We call this manually"), so MergeShip's
+        // in-browser extraction (MergeShip/EngineExport.cpp MsEngine_ExtractRom) calls it here.
         companion->Init(ExportType::Binary);
+#ifdef __EMSCRIPTEN__
+        std::atomic<size_t> assetCount{ 0 };
+        companion->Process(assetCount);
+#endif
 
         // config.yml names the archive per rom; ask rather than guess, and ask before the
         // companion goes away.

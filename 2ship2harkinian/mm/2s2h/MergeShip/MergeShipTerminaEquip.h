@@ -87,6 +87,9 @@ void MergeShip_TerminaEquip_ApplyShared(const struct MsSharedSave* shared);
 // apply: Hyrule's, put on B if Termina holds it (MergeShipShared_Apply, last), once.
 void MergeShip_TerminaEquip_CaptureBSword(struct MsSharedSave* shared);
 void MergeShip_TerminaEquip_ApplyBSword(const struct MsSharedSave* shared);
+// BUG-0189: the Z-target setting, carried the same way (MsSharedSave.zTarget).
+void MergeShip_TerminaEquip_CaptureZTarget(struct MsSharedSave* shared);
+void MergeShip_TerminaEquip_ApplyZTarget(const struct MsSharedSave* shared);
 
 // ---- pause (MergeShipTerminaEquipPause.c) ------------------------------------------------------------------------------
 s32 MergeShip_TerminaEquipPause_IsOpen(void);

@@ -11,6 +11,10 @@
 
 struct PSInput {
     float4 position : SV_POSITION;
+@if(o_relief)
+    // MergeShip2: perspective interpolation recovers the surface's clip x, y and w at this pixel.
+    float3 reliefClip : TEXCOORD2;
+@end
 @for(i in 0..2)
     @if(o_textures[i])
         float2 uv@{i} : TEXCOORD@{i};
@@ -85,7 +89,9 @@ cbuffer PerDrawCB : register(b1) {
         bool linear_filtering;
     } textures[2];
 }
+@end
 
+@if(o_relief || (o_three_point_filtering && (o_textures[0] || o_textures[1])))
 #define TEX_OFFSET(tex, tSampler, texCoord, off, texSize) tex.Sample(tSampler, texCoord - off / texSize)
 
 float4 tex2D3PointFilter(in Texture2D tex, in SamplerState tSampler, in float2 texCoord, in float2 texSize) {
@@ -137,6 +143,9 @@ PSInput VSMain(
 ) {
     PSInput result;
     result.position = position;
+    @if(o_relief)
+        result.reliefClip = position.xyw;
+    @end
     @for(i in 0..2)
         @if(o_textures[i])
             result.uv@{i} = uv@{i};
@@ -200,6 +209,58 @@ struct PSOutput {
     float depth : SV_Depth;
     @end
 };
+
+@if(o_relief)
+    // MergeShip2 surface relief. The camera and light come from this interpolated frame. The tile size is the
+    // original UV period, even if the sampled texture came from a higher-resolution pack.
+    @{r = o_relief_tile}
+    cbuffer SurfaceReliefCB : register(b3) {
+        float4 reliefLight;
+        float4 reliefClipToEye;
+        float4 reliefTile;
+    }
+
+    float4 msReliefSample(PSInput input, float2 uv) {
+        uint2 size;
+        g_texture@{r}.GetDimensions(size.x, size.y);
+        @if(o_clamp[r][0])
+            uv.x = clamp(uv.x, 0.5 / size.x, input.texClampS@{r});
+        @end
+        @if(o_clamp[r][1])
+            uv.y = clamp(uv.y, 0.5 / size.y, input.texClampT@{r});
+        @end
+        // Keep the height continuous as the light turns, even when the colour sampler uses nearest texels.
+        return tex2D3PointFilter(g_texture@{r}, g_sampler@{r}, uv, float2(size));
+    }
+
+    float msSurfaceRelief(PSInput input, float2 tc, float3 textureColor) {
+        float3 eye = input.reliefClip * reliefClipToEye.xyz;
+        float3 dx = ddx(eye), dy = ddy(eye);
+        float3 normal = cross(dx, dy);
+        normal *= rsqrt(max(dot(normal, normal), 1e-18));
+        float2 tile = max(reliefTile.xy, 1.0);
+        float2 du = ddx(tc) * tile, dv = ddy(tc) * tile;
+        // Express the light along the two screen derivatives of the surface. Carry those distances into its UVs.
+        // The common area factor cancels when taking a step of one texel. This works on mirrored and sloping faces.
+        float2 along = du * dot(reliefLight.xyz, cross(dy, normal)) + dv * dot(reliefLight.xyz, cross(normal, dx));
+        float2 stepUV = along * rsqrt(max(dot(along, along), 1e-18)) / tile;
+        float4 toward = msReliefSample(input, tc + stepUV);
+        float4 away = msReliefSample(input, tc - stepUV);
+        const float3 luma = float3(0.299, 0.587, 0.114);
+        float slope = dot(away.rgb - toward.rgb, luma);
+        float fade = smoothstep(0.035, 0.22, dot(textureColor, luma));
+        fade *= 1.0 - smoothstep(400.0, 1800.0, eye.z);
+        fade *= 1.0 - smoothstep(0.65, 2.0, max(length(du), length(dv)));
+        fade *= length(cross(normal, reliefLight.xyz));
+        @if(o_texture_edge || o_alpha_threshold)
+            fade *= min(toward.a, away.a);
+        @end
+        @if(o_masks[r])
+            fade *= 1.0 - g_textureMask@{r}.Sample(g_sampler@{r}, tc).a;
+        @end
+        return clamp(slope * 0.65, -0.23, 0.23) * (reliefLight.w * fade);
+    }
+@end
 
 PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
     @if(o_toon)
@@ -322,12 +383,19 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         @end
     @end
 
+    @if(o_relief)
+        // Take derivatives before cutout pixels are discarded.
+        float relief = msSurfaceRelief(input, tc@{o_relief_tile}, texVal@{o_relief_tile}.rgb);
+    @end
     @if(o_texture_edge && o_alpha)
         if (texel.a > 0.19) texel.a = 1.0; else discard;
     @end
 
     texel = WRAP(texel, -0.51, 1.51);
     texel = clamp(texel, 0.0, 1.0);
+    @if(o_relief)
+        texel.rgb = saturate(texel.rgb * (1.0 + relief));
+    @end
     // TODO discard if alpha is 0?
     @if(o_fog)
         @if(o_alpha)

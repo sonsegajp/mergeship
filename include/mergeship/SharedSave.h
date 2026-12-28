@@ -596,7 +596,10 @@ typedef struct MsSharedSave {
     uint8_t ownValid;    /* MS_OWN_VALID_*: the game's bits are written (a file from before them derives them once) */
     uint8_t hyruleBottleMM;  /* older builds: bit i, Hyrule's bottle slot i held a bottle of Majora's Mask's (SoH moves
                               * it to `bottles`, then clears the bit) */
-    uint8_t terminaBottleOoT; /* unused */
+    /* BUG-0189: Z targeting (0 switch, 1 hold), a setting each game keeps in its own global save, carried by whoever
+     * goes through the door: MS_ZTARGET_OF(writer, hold), read once by the other world and cleared. Anything else: no
+     * setting to carry (this byte was terminaBottleOoT, unused, 0 in every file). */
+    uint8_t zTarget;
     /* ONE count of bombs .. arrows (MS_OWN_AMMO_COUNT, MsOwnBit order), the same value in Hyrule and Termina (the
      * user, 2026-09-30: ammo is shared, not each game's own -- was two per-game counts here, ootAmmo / mmAmmo, swapped
      * whenever the "active" copy changed; that machinery is gone, so whichever engine last ran writes this array every
@@ -730,6 +733,11 @@ static inline int MsShared_TeamTerminaCheck(const MsSharedSave* shared, uint32_t
 /* A version 2 file: up to (not including) teamChecksSeed. */
 #define MS_SHARED_SAVE_V2_SIZE ((uint32_t)offsetof(MsSharedSave, teamChecksSeed))
 #define MS_SHARED_SAVE_V3_SIZE ((uint32_t)offsetof(MsSharedSave, buttonsWriter))
+/* MsSharedSave.zTarget (BUG-0189) */
+#define MS_ZTARGET_OF(writer, hold) ((uint8_t)(0xA0u | ((writer) << 1) | ((hold) ? 1u : 0u)))
+#define MS_ZTARGET_FROM(value, writer) (((value) & 0xFEu) == MS_ZTARGET_OF(writer, 0))
+#define MS_ZTARGET_HOLD(value) ((value) & 1u)
+
 /* A version 4 file: up to (not including) bWriter. */
 #define MS_SHARED_SAVE_V4_SIZE ((uint32_t)offsetof(MsSharedSave, bWriter))
 

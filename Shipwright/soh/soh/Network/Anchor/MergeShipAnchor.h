@@ -37,8 +37,8 @@ void MergeShipAnchor_DummyEndDraw(Player* dummy, PlayState* play);
 // crossing between them never disconnects. Standalone soh.exe keeps its own SDL_net connection (none of this applies).
 
 class Anchor;
-// Anchor::Enable, first thing: become a view of the host's connection (once), if there is one and
-// MS_CVAR_ANCHOR_SHARED_CONNECTION is on.
+// Anchor::Enable, first thing: become a view of the host's connection (once), if there is one (always, in
+// mergeship.exe: both worlds on one server and in one room).
 void MergeShipAnchor_AttachHost(Anchor* anchor);
 // Anchor::Enable, before connecting: when the other world already connected, adopt its room settings (host, port,
 // room, name, team, colour) and client id; otherwise publish ours for it.

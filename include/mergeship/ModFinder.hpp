@@ -26,6 +26,7 @@
 #else
 #include "ModFinderPc.hpp"
 #endif
+#include "ModConflicts.hpp" // mods that replace the same model
 #include <nlohmann/json.hpp>
 #include <stb_image.h>
 #include <fast/Fast3dGui.h>
@@ -134,6 +135,11 @@ struct State {
     double installDone = 0, installTotal = 0, lastPoll = 0;
     bool installOk = false;
     int installsDone = 0;
+    // models more than one mod in the folder replaces (ModConflicts.hpp), looked at again when the folder changes
+    std::vector<ModelConflict> conflicts;
+    std::string conflictsSignature;
+    double conflictsChecked = -10.0;
+    std::string conflictsMessage; // what the last Remove / Move out did
 };
 
 inline State& S() {
@@ -502,6 +508,7 @@ inline void Install(const ModPage& page, const FileEntry& file) {
     s.installOk = false;
     s.installMessage = "Starting the download...";
     s.installDone = s.installTotal = 0;
+    s.conflictsMessage.clear();
 }
 
 // the page's installer, polled while it runs
@@ -593,6 +600,212 @@ inline void WriteInstalled(const std::vector<Installed>& list) {
     out << j.dump(1);
 }
 
+// The mod archives in the mods folder (UTF-8 paths, as the list of installs names them), without those leaving at the
+// next start
+inline std::vector<std::string> ModFiles() {
+    std::vector<std::string> files;
+#ifdef __EMSCRIPTEN__
+    const std::vector<std::string> leaving;
+#else
+    const std::vector<std::string> leaving = ModFinderPc::PendingRemovals();
+#endif
+    std::error_code error;
+    if (!std::filesystem::exists(kModsDir, error)) {
+        return files;
+    }
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(kModsDir, error)) {
+        const std::u8string name = entry.path().generic_u8string(); // (generic_string throws on names it can't spell)
+        const std::string path(reinterpret_cast<const char*>(name.data()), name.size());
+        if (!entry.is_regular_file(error) ||
+            (!path.ends_with(".otr") && !path.ends_with(".o2r") && !path.ends_with(".ootrs"))) {
+            continue;
+        }
+        if (std::find(leaving.begin(), leaving.end(), path) == leaving.end()) {
+            files.push_back(path);
+        }
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+// The models more than one mod replaces (ModConflicts.hpp), looked at again when the mods folder changed (checked at
+// most once a second; never while an install writes into it).
+inline void RefreshConflicts(bool now = false) {
+    State& s = S();
+    if (s.installing || (!now && (ImGui::GetTime() - s.conflictsChecked < 1.0))) {
+        return;
+    }
+    s.conflictsChecked = ImGui::GetTime();
+    std::vector<std::string> files;
+    std::string signature;
+    for (const std::string& file : ModFiles()) {
+        if (file.ends_with(".ootrs")) {
+            continue; // (randomizer model packs: a whole model of their own, loaded another way)
+        }
+        std::error_code error;
+        const std::filesystem::path path = ModConflictsDetail::PathFromUtf8(file);
+        const uintmax_t size = std::filesystem::file_size(path, error);
+        const auto time = std::filesystem::last_write_time(path, error);
+        signature += file + "|" + std::to_string(size) + "|" + std::to_string(time.time_since_epoch().count()) + "\n";
+        files.push_back(file);
+    }
+    if (!now && (signature == s.conflictsSignature)) {
+        return;
+    }
+    s.conflictsSignature = signature;
+    s.conflicts = FindModelConflicts(ModConflictsDetail::PathFromUtf8(kModsDir), files);
+}
+
+// The Mod Finder install holding `file`, or -1 (a mod put in the mods folder some other way)
+inline int InstallOf(const std::vector<Installed>& list, const std::string& file) {
+    for (size_t i = 0; i < list.size(); i++) {
+        if (std::find(list[i].files.begin(), list[i].files.end(), file) != list[i].files.end()) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+// An install's name; for another mod its path in the mods folder
+inline std::string ModLabel(const std::vector<Installed>& list, const std::string& file) {
+    const int index = InstallOf(list, file);
+    if (index >= 0) {
+        return list[(size_t)index].name;
+    }
+    const size_t skip = strlen(kModsDir) + 1;
+    return (file.size() > skip) ? file.substr(skip) : file;
+}
+
+// Takes a Mod Finder install out: its files and its line in the list. -> its name
+inline std::string RemoveInstalled(std::vector<Installed>& list, size_t index) {
+    const Installed mod = list[index];
+#ifdef __EMSCRIPTEN__
+    for (const auto& file : mod.files) {
+        std::error_code error;
+        std::filesystem::remove(file, error);
+    }
+#else
+    ModFinderPc::RemoveFiles(mod.files); // (a mod this session loaded goes at the next start)
+#endif
+    list.erase(list.begin() + (long)index);
+    WriteInstalled(list);
+#ifdef __EMSCRIPTEN__
+    emscripten_run_script("Module.msModSync && Module.msModSync()");
+#endif
+    return mod.name;
+}
+
+// A mod put in the mods folder some other way, taken out of it: moved to mods-removed beside the mods folder, where
+// neither game loads it and the player still has it. One the running games hold open moves when MergeShip next starts
+// (ModFinderPc::MoveOutLater; host/main.cpp, ApplyModRemovals). -> what happened
+inline std::string MoveOut(const std::string& file, const std::string& label) {
+    namespace fs = std::filesystem;
+    const fs::path from = ModConflictsDetail::PathFromUtf8(file);
+    const fs::path dir = ModConflictsDetail::PathFromUtf8(kModsDir).parent_path() / "mods-removed";
+    std::error_code error;
+    fs::create_directories(dir, error);
+    fs::path to = dir / from.filename();
+    for (int n = 2; fs::exists(to, error) && (n < 1000); n++) {
+        const std::string number = " (" + std::to_string(n) + ")";
+        to = dir / (from.stem().u8string() + std::u8string(number.begin(), number.end()) + from.extension().u8string());
+    }
+    error.clear();
+    fs::rename(from, to, error);
+    if (!error) {
+#ifdef __EMSCRIPTEN__
+        emscripten_run_script("Module.msModSync && Module.msModSync()");
+#endif
+        return "Moved " + label + " to the mods-removed folder.";
+    }
+#ifndef __EMSCRIPTEN__
+    if (ModFinderPc::MoveOutLater(file)) {
+        return label + " is in use: it moves to the mods-removed folder when MergeShip starts again.";
+    }
+#endif
+    return "Couldn't move " + label + " (" + error.message() + ").";
+}
+
+// "A, B and C"
+inline std::string ModLabels(const std::vector<Installed>& list, const std::vector<std::string>& mods) {
+    std::string text;
+    for (size_t i = 0; i < mods.size(); i++) {
+        text += (i == 0) ? "" : (i + 1 == mods.size()) ? " and " : ", ";
+        text += ModLabel(list, mods[i]);
+    }
+    return text;
+}
+
+// Under the install status on the lists and a mod's page: a line for each model more than one mod replaces, and the
+// way to the Installed tab, where the player keeps one
+inline void DrawConflictNotice() {
+    State& s = S();
+    RefreshConflicts();
+    if (s.conflicts.empty() || (s.tab == 2)) {
+        return;
+    }
+    const std::vector<Installed> list = ReadInstalled();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.35f, 1.0f));
+    for (const ModelConflict& conflict : s.conflicts) {
+        ImGui::TextWrapped("%zu mods replace %s: %s. Their parts mix and the model breaks (a black face, missing "
+                           "hands): keep one.",
+                           conflict.mods.size(), conflict.label.c_str(), ModLabels(list, conflict.mods).c_str());
+    }
+    ImGui::PopStyleColor();
+    if (ImGui::Button("Choose which to keep##ModFinderConflicts")) {
+        s.tab = 2;
+        Reset();
+    }
+}
+
+// At the top of the Installed tab: each model more than one mod replaces, its mods, and a button to take each one out
+inline void DrawConflicts(std::vector<Installed>& list) {
+    State& s = S();
+    RefreshConflicts();
+    if (!s.conflictsMessage.empty()) {
+        ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1.0f), "%s", s.conflictsMessage.c_str());
+    }
+    if (s.conflicts.empty()) {
+        return;
+    }
+    ImGui::SeparatorText("Mods that replace the same model");
+    ImGui::TextWrapped("Two mods for one model mix: the files both have come from the one loaded last, the files only "
+                       "one has stay too, and the model breaks (a black face, missing hands). Keep one of each:");
+    bool changed = false;
+    for (size_t c = 0; (c < s.conflicts.size()) && !changed; c++) {
+        const ModelConflict conflict = s.conflicts[c]; // (a copy: a button below looks at the folder again)
+        ImGui::PushID((int)c);
+        std::string title = conflict.label;
+        title[0] = (char)std::toupper((unsigned char)title[0]);
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "%s", title.c_str());
+        for (size_t m = 0; (m < conflict.mods.size()) && !changed; m++) {
+            const std::string& file = conflict.mods[m];
+            ImGui::PushID((int)m);
+            const int index = InstallOf(list, file);
+            const std::string label = ModLabel(list, file);
+            ImGui::BulletText("%s", label.c_str());
+            ImGui::SameLine();
+            ImGui::BeginDisabled(s.installing);
+            if (index >= 0) {
+                if (ImGui::SmallButton("Remove")) {
+                    s.conflictsMessage = "Removed " + RemoveInstalled(list, (size_t)index) + ".";
+                    changed = true;
+                }
+            } else if (ImGui::SmallButton("Move out of the mods folder")) {
+                s.conflictsMessage = MoveOut(file, label);
+                changed = true;
+            }
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        ImGui::PopID();
+    }
+    ImGui::Separator();
+    if (changed) {
+        s.needRestart = true;
+        RefreshConflicts(true);
+    }
+}
+
 inline void DrawInstallStatus() {
     State& s = S();
     PollInstall();
@@ -618,11 +831,13 @@ inline void DrawInstallStatus() {
         ImGui::TextWrapped("Mods load when the game starts: save, close MergeShip and open it again.");
 #endif
     }
+    DrawConflictNotice();
 }
 
 inline void DrawInstalledTab() {
     State& s = S();
     std::vector<Installed> list = ReadInstalled();
+    DrawConflicts(list); // (models more than one mod replaces: keep one)
     if (list.empty()) {
         ImGui::TextWrapped("No mods installed from here yet. Pick a game above and install one.");
     }
@@ -635,24 +850,13 @@ inline void DrawInstalledTab() {
         const bool remove = ImGui::Button("Remove");
         ImGui::EndDisabled();
         if (remove) {
-#ifdef __EMSCRIPTEN__
-            for (const auto& file : mod.files) {
-                std::error_code error;
-                std::filesystem::remove(file, error);
-            }
-#else
-            ModFinderPc::RemoveFiles(mod.files); // (a mod this session loaded goes at the next start)
-#endif
-            const std::string removedName = mod.name;
-            list.erase(list.begin() + (long)i);
-            WriteInstalled(list);
-#ifdef __EMSCRIPTEN__
-            emscripten_run_script("Module.msModSync && Module.msModSync()");
-#endif
+            const std::string removedName = RemoveInstalled(list, i);
             // (the last install's line would still say this mod is installed)
             s.installOk = true;
             s.installMessage = "Removed " + removedName + ".";
             s.needRestart = true;
+            s.conflictsMessage.clear();
+            RefreshConflicts(true);
             ImGui::PopID();
             break;
         }
@@ -661,27 +865,9 @@ inline void DrawInstalledTab() {
     }
     // mods put there some other way (copied from PC): listed, the game's Mod Menu manages them
     std::vector<std::string> others;
-#ifdef __EMSCRIPTEN__
-    const std::vector<std::string> leaving;
-#else
-    const std::vector<std::string> leaving = ModFinderPc::PendingRemovals();
-#endif
-    std::error_code error;
-    if (std::filesystem::exists(kModsDir, error)) {
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(kModsDir, error)) {
-            const std::u8string name = entry.path().generic_u8string(); // (generic_string throws on names it can't spell)
-            const std::string path(reinterpret_cast<const char*>(name.data()), name.size());
-            if (!entry.is_regular_file(error) ||
-                (!path.ends_with(".otr") && !path.ends_with(".o2r") && !path.ends_with(".ootrs"))) {
-                continue;
-            }
-            bool known = std::find(leaving.begin(), leaving.end(), path) != leaving.end();
-            for (const auto& mod : list) {
-                known = known || std::find(mod.files.begin(), mod.files.end(), path) != mod.files.end();
-            }
-            if (!known) {
-                others.push_back(path.substr(strlen(kModsDir) + 1));
-            }
+    for (const std::string& path : ModFiles()) {
+        if (InstallOf(list, path) < 0) {
+            others.push_back(path.substr(strlen(kModsDir) + 1));
         }
     }
     if (!others.empty()) {

@@ -61,6 +61,7 @@
 //   cvar <name> <int>               set an integer CVar for this run (never saved: see quit)
 //   cvarf <name> <float>            set a float CVar for this run
 //   cvarlog <name...>               log CVars as the game reads them (integer and float)
+//   click <x> <y>                   a left click of the mouse in the port's menus (ImGui) at window pixel x, y
 //   cvarf <name> <float>            set a float CVar for this run
 //   time <dayTime>                  set the time of day (0x4000 06:00, 0xC000 18:00)
 //   spawn <id> <x> <y> <z> [params] [yaw]   spawn an actor
@@ -182,6 +183,7 @@ void UpdateMenuLocations(); // SohMenuRandomizer.cpp: the Check Locations page's
 #include <libultraship/bridge/consolevariablebridge.h>
 #include <mergeship/SharedSave.h>
 #include <mergeship/CineCam.hpp> // the film camera ("cinecam")
+#include <imgui.h>                // "click"
 
 extern "C" {
 #include "functions.h"
@@ -3519,6 +3521,17 @@ void Step() {
                 }
                 Log("ACTORLIST %d actors, scene %d", n, gPlayState->sceneNum);
             }
+        } else if (c.op == "click") {
+            // (ImGui's event queue trickles them: pointer and press in one frame, pointer and release in the next)
+            // (with ImGui's viewports on, its mouse is in screen pixels: the game window's own position comes first)
+            ImGuiIO& io = ImGui::GetIO();
+            const ImVec2 origin = ImGui::GetMainViewport()->Pos;
+            const float x = origin.x + (float)atof(arg(0).c_str()), y = origin.y + (float)atof(arg(1).c_str());
+            io.AddMousePosEvent(x, y);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            io.AddMousePosEvent(x, y);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            Log("CLICK %s %s (screen %.0f %.0f)", arg(0).c_str(), arg(1).c_str(), x, y);
         } else if (c.op == "cinecam") {
             sLatch = sLatchWanted = false;            // (a camera set by hand moves again)
             Log("%s", sCine.Command(c.args).c_str()); // include/mergeship/CineCam.hpp

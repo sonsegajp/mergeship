@@ -190,7 +190,23 @@ void CarryConfigs(bool exiting) {
 }
 
 // Mods taken out in the Mod Finder while the games had them open (include/mergeship/ModFinderPc.hpp): deleted here, before
-// any game opens the mods folder. One path per line, all of them inside mods\.
+// any game opens the mods folder. One path per line, all of them inside mods\. A line "move <path>" (a mod put there some
+// other way, one of two that replace the same model: include/mergeship/ModConflicts.hpp) moves it to mods-removed\
+// instead, where no game loads it and the player still has it.
+bool MoveModOut(const std::wstring& path) {
+    CreateDirectoryW(L"mods-removed", nullptr);
+    const size_t slash = path.find_last_of(L"/\\");
+    const std::wstring name = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
+    const size_t dot = name.find_last_of(L'.');
+    const std::wstring stem = (dot == std::wstring::npos) ? name : name.substr(0, dot);
+    const std::wstring extension = (dot == std::wstring::npos) ? L"" : name.substr(dot);
+    std::wstring to = L"mods-removed\\" + name;
+    for (int n = 2; (GetFileAttributesW(to.c_str()) != INVALID_FILE_ATTRIBUTES) && (n < 1000); n++) {
+        to = L"mods-removed\\" + stem + L" (" + std::to_wstring(n) + L")" + extension;
+    }
+    return MoveFileExW(path.c_str(), to.c_str(), MOVEFILE_COPY_ALLOWED) != 0;
+}
+
 void ApplyModRemovals() {
     static const wchar_t* kList = L"mods\\mergeship-remove.txt";
     FILE* file = _wfopen(kList, L"rb");
@@ -212,10 +228,24 @@ void ApplyModRemovals() {
         if (!line.empty() && (line.back() == '\r')) {
             line.pop_back();
         }
+        const bool move = (line.rfind("move ", 0) == 0);
+        if (move) {
+            line = line.substr(5);
+        }
         if ((line.rfind("mods/", 0) != 0) || (line.find("..") != std::string::npos)) {
             continue;
         }
         const std::wstring path = Widen(line);
+        if (move) {
+            if (MoveModOut(path) || (GetLastError() == ERROR_FILE_NOT_FOUND) ||
+                (GetLastError() == ERROR_PATH_NOT_FOUND)) {
+                Logf("mods: moved %s to mods-removed", line.c_str());
+            } else {
+                Logf("warning: mods: %s can't be moved yet", line.c_str());
+                left += "move " + line + "\n";
+            }
+            continue;
+        }
         if (DeleteFileW(path.c_str()) || (GetLastError() == ERROR_FILE_NOT_FOUND) ||
             (GetLastError() == ERROR_PATH_NOT_FOUND)) {
             Logf("mods: removed %s", line.c_str());

@@ -47,7 +47,10 @@ bool Install(const InstallRequest& request); // false: one is running already
 InstallStatus Status();
 // true: every file is gone; false: some go at the next start
 bool RemoveFiles(const std::vector<std::string>& files);
-std::vector<std::string> PendingRemovals();
+// A mod the running games hold open, moved to mods-removed (beside mods) at the next start: a line "move <file>" in
+// kRemovals (ModFinder.hpp's MoveOut, for a mod put in the mods folder some other way). false: not a mods/ path.
+bool MoveOutLater(const std::string& file);
+std::vector<std::string> PendingRemovals(); // the files leaving at the next start, removed or moved
 std::mutex& IndexLock(); // held while kIndex is read or written
 
 inline std::filesystem::path FromUtf8(const std::string& text) {
@@ -605,10 +608,25 @@ bool RemoveFiles(const std::vector<std::string>& files) {
     return all;
 }
 
+bool MoveOutLater(const std::string& file) {
+    if (!file.starts_with("mods/") || (file.find("..") != std::string::npos)) {
+        return false;
+    }
+    std::ofstream out(kRemovals, std::ios::binary | std::ios::app);
+    out << "move " << file << "\n";
+    return true;
+}
+
 std::vector<std::string> PendingRemovals() {
     std::vector<std::string> list;
     std::ifstream in(kRemovals, std::ios::binary);
     for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && (line.back() == '\r')) {
+            line.pop_back();
+        }
+        if (line.starts_with("move ")) {
+            line = line.substr(5);
+        }
         if (!line.empty()) {
             list.push_back(line);
         }
